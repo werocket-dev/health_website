@@ -37,7 +37,7 @@ from audit_engine import (
 )
 from services.config import RESULTS_FILE, LAST_AUDIT_FILE, scope_files
 from services.pocketbase_client import is_php_obsolete
-from services import breakdance_zip, job_guard, operations_log, plugin_zip, url_guard
+from services import breakdance_zip, captures, ia_verdicts, job_guard, operations_log, plugin_zip, url_guard
 
 # Chargement des variables d'environnement
 load_dotenv()
@@ -234,6 +234,7 @@ class PaginatedResults(BaseModel):
 
 _RISK_RE = re.compile(r"-\s*(CRITIQUE|ÉLEVÉ|MOYEN|FAIBLE|INCONNU|AUCUN)\s*:")
 _PLUGIN_NAME_RE = re.compile(r"^\S+\s+(.+?)\s+\(")
+_PLUGIN_VERSIONS_RE = re.compile(r"\(([^()]*→[^()]*)\)")
 
 def _parse_plugin_updates(mises_a_jour: str) -> list[dict]:
     """Reparse la chaîne 'slug||emoji Nom (v1 → v2) - RISQUE: message, ...'
@@ -245,10 +246,15 @@ def _parse_plugin_updates(mises_a_jour: str) -> list[dict]:
         slug, text = chunk.split("||", 1) if "||" in chunk else ("", chunk)
         risk_match = _RISK_RE.search(text)
         name_match = _PLUGIN_NAME_RE.match(text)
+        versions_match = _PLUGIN_VERSIONS_RE.search(text)
         entries.append({
             "slug": slug or (name_match.group(1) if name_match else text[:40]),
             "name": name_match.group(1) if name_match else (slug or text[:40]),
             "risk": risk_match.group(1) if risk_match else "INCONNU",
+            "versions": versions_match.group(1).strip() if versions_match else None,
+            "message": text[risk_match.end():].strip() if risk_match else None,
+            # Mise à jour possible depuis la fiche : il faut le vrai slug et une nouvelle version.
+            "updatable": bool(slug) and "→" in text,
         })
     return entries
 
@@ -887,6 +893,98 @@ def list_sites(scope: str = "parc"):
     entries = _read_entries(_results_files(scope)[0])
     sites = [{"client": e.get("client", ""), "url": e["url"]} for e in entries if e.get("url")]
     return {"sites": sorted(sites, key=lambda s: s["client"].lower())}
+
+# ============================================================================
+# PAGE SITES — vue d'ensemble, captures, verdicts sur les alertes de l'IA
+# ============================================================================
+
+def _site_overview(d: dict, verdicts: dict, audit_at: Optional[str]) -> dict:
+    """Ce que la page Sites affiche d'un site : la ligne du tableau et sa fiche."""
+    scores = _ia_scores(d)
+    classe = None if _is_http_error(d) else _ia_classe(scores)
+    shots = {}
+    for capture, (_label, status_key, score_key) in zip(captures.CAPTURES, _IA_CAPTURES):
+        # Une capture sans statut n'a pas été faite à ce dernier audit : l'ancien fichier serait trompeur.
+        if not d.get(status_key) or d.get(status_key) == "N/A":
+            continue
+        path = captures.capture_path(d.get("client"), capture)
+        if path:
+            shots[capture] = {"taken_at": captures.taken_at(path), "score": scores.get(capture)}
+    breakdance = (d.get("licenses") or {}).get("breakdance")
+    return {
+        "client": d.get("client"),
+        "url": d.get("url"),
+        "http_status": d.get("http_status"),
+        "ia": {
+            "classe": classe,
+            "scores": scores,
+            "pire_capture": min(scores, key=scores.get) if scores else None,
+            "pire_score": min(scores.values()) if scores else None,
+        },
+        "captures": shots,
+        "verdict": ia_verdicts.current(d.get("url"), audit_at, verdicts),
+        "wp_version": d.get("wp_version"),
+        "php_version": d.get("php_version"),
+        "php_obsolete": is_php_obsolete(d.get("php_version") or ""),
+        "builder": d.get("builder"),
+        "theme": d.get("theme"),
+        "methode": d.get("methode"),
+        "updates_count": d.get("updates_count") or 0,
+        "updates": _parse_plugin_updates(d.get("mises_a_jour") or ""),
+        "maj_critique": "🔴" in (d.get("mises_a_jour") or ""),
+        "licenses": d.get("licenses") or {},
+        "licence_a_verifier": bool(breakdance) and breakdance.get("valid") is not True,
+        "themes": d.get("themes") or [],
+        "refreshed_at": d.get("refreshed_at"),
+    }
+
+@app.get("/api/sites/overview", dependencies=[Depends(require_api_key)])
+def sites_overview(scope: str = "parc"):
+    """Tous les sites du périmètre avec ce qu'il faut pour les filtres de la page Sites et la
+    fiche d'un site (scores IA, captures disponibles, versions, mises à jour, licences, thèmes)."""
+    results_file, last_audit_file = _results_files(scope)
+    audit_at = _read_last_audit_finished_at(last_audit_file)
+    verdicts = ia_verdicts.read_all()
+    sites = [_site_overview(d, verdicts, audit_at) for d in _read_entries(results_file) if isinstance(d, dict) and d.get("url")]
+    return {"sites": sites, "last_audit_finished_at": audit_at}
+
+def _find_entry(scope: str, url: str) -> dict:
+    for d in _read_entries(_results_files(scope)[0]):
+        if isinstance(d, dict) and d.get("url") == url:
+            return d
+    raise HTTPException(status_code=404, detail="Site inconnu")
+
+@app.get("/api/captures/{capture}", dependencies=[Depends(require_api_key)])
+def get_capture(capture: str, url: str, scope: str = "parc"):
+    """Capture d'écran d'un site connu (accueil, contact ou mobile). Le fichier est retrouvé depuis
+    les résultats : la requête ne choisit jamais un chemin."""
+    if capture not in captures.CAPTURES:
+        raise HTTPException(status_code=404, detail="Capture inconnue")
+    path = captures.capture_path(_find_entry(scope, url).get("client"), capture)
+    if not path:
+        raise HTTPException(status_code=404, detail="Pas de capture pour ce site")
+    return FileResponse(path, media_type="image/png", headers={"Cache-Control": "private, max-age=300"})
+
+class IaVerdictRequest(BaseModel):
+    url: str
+    scope: str = "parc"
+    verdict: Optional[str] = None  # « broken », « healthy », ou None pour retirer le verdict
+
+@app.post("/api/ia-verdicts", dependencies=[Depends(require_api_key)])
+def set_ia_verdict(body: IaVerdictRequest):
+    """Verdict humain sur l'alerte IA d'un site : les captures signalées (score ≤ 70) sont rangées
+    dans data/ia_labels/broken ou healthy pour réentraîner le modèle."""
+    if body.verdict is not None and body.verdict not in ia_verdicts.VERDICTS:
+        raise HTTPException(status_code=400, detail="Verdict invalide (broken ou healthy)")
+    results_file, last_audit_file = _results_files(body.scope)
+    d = _find_entry(body.scope, body.url)
+    scores = _ia_scores(d)
+    flagged = [c for c, score in scores.items() if score <= IA_SEUIL_OK]
+    if body.verdict is not None and not flagged:
+        raise HTTPException(status_code=400, detail="Aucune capture signalée par l'IA sur ce site")
+    entry = ia_verdicts.save(body.url, d.get("client"), body.verdict, scores, flagged,
+                             _read_last_audit_finished_at(last_audit_file), body.scope)
+    return {"verdict": entry}
 
 @app.post("/api/plugins/zip", dependencies=[Depends(require_api_key)])
 async def upload_plugin_zip(request: Request):

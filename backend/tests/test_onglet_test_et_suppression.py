@@ -13,7 +13,7 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.environ.setdefault("BACKEND_API_KEY", "test-key")
 
-from services import agent_client, config, job_guard, json_store, operations_log, url_guard
+from services import agent_client, captures, config, ia_verdicts, job_guard, json_store, operations_log, url_guard
 
 _ops_tmp = tempfile.TemporaryDirectory()
 _ops_patch = mock.patch.object(operations_log, "OPERATIONS_FILE", os.path.join(_ops_tmp.name, "operations.json"))
@@ -909,6 +909,83 @@ class OperationsLogTests(TempFiles):
         self.patch(main, "scope_files", lambda scope: (self.test, self.test_last))
         self.assertEqual(main._plugin_display_name("metricool/metricool.php"), "Metricool")
         self.assertEqual(main._plugin_display_name("inconnu/inconnu.php"), "inconnu")
+
+
+class SitesPageTests(TempFiles):
+    """Page Sites : vue d'ensemble, captures servies depuis les résultats, verdicts sur les alertes IA."""
+
+    def setUp(self):
+        super().setUp()
+        import main
+        from fastapi.testclient import TestClient
+        main._BACKEND_API_KEY = "test-key"
+        self.h = {"X-API-Key": "test-key"}
+        self.client = TestClient(main.app)
+        self.patch(main, "RESULTS_FILE", self.parc)
+        self.patch(main, "scope_files", lambda scope: {
+            "parc": (self.parc, self.parc_last), "test": (self.test, self.test_last)}[scope] if scope in ("parc", "test")
+            else (_ for _ in ()).throw(ValueError(scope)))
+        self.shots = os.path.join(self.tmp.name, "shots")
+        os.makedirs(self.shots)
+        self.patch(captures, "SCREENSHOT_DIR", self.shots)
+        self.patch(captures, "LEGACY_SCREENSHOT_DIR", os.path.join(self.tmp.name, "absent"))
+        self.labels = os.path.join(self.tmp.name, "labels")
+        self.patch(ia_verdicts, "LABELS_DIR", self.labels)
+        self.patch(ia_verdicts, "VERDICTS_FILE", os.path.join(self.tmp.name, "verdicts.json"))
+        self.write(self.parc, [{
+            "client": "Mon Site", "url": "https://a.fr",
+            "ia_status": "OK", "ia_score": 92, "ia_status_contact": "ALERTE", "ia_score_contact": 31,
+            "ia_status_mobile": "N/A", "ia_score_mobile": 0,
+            "php_version": "7.4.3", "licenses": {"breakdance": {"valid": None}},
+            "mises_a_jour": "akismet||🔴 Akismet (5.0 → 5.3) - CRITIQUE: faille XSS", "updates_count": 1,
+        }])
+        self.write(self.parc_last, {"finished_at": "2026-11-28 10:00:00"})
+        for name in ("Mon_Site.png", "Mon_Site_contact.png", "Mon_Site_mobile.png"):
+            with open(os.path.join(self.shots, name), "wb") as f:
+                f.write(b"\x89PNG " + name.encode())
+
+    def test_vue_d_ensemble(self):
+        r = self.client.get("/api/sites/overview", headers=self.h)
+        self.assertEqual(r.status_code, 200, r.text)
+        site = r.json()["sites"][0]
+        self.assertEqual(site["ia"], {"classe": "a_corriger", "scores": {"accueil": 92, "contact": 31},
+                                      "pire_capture": "contact", "pire_score": 31})
+        # La capture mobile existe sur le disque mais n'a pas été faite à ce dernier audit : pas proposée.
+        self.assertEqual(sorted(site["captures"]), ["accueil", "contact"])
+        self.assertTrue(site["php_obsolete"] and site["licence_a_verifier"] and site["maj_critique"])
+        self.assertEqual(site["updates"][0], {"slug": "akismet", "name": "Akismet", "risk": "CRITIQUE",
+                                              "versions": "5.0 → 5.3", "message": "faille XSS", "updatable": True})
+        self.assertIsNone(site["verdict"])
+
+    def test_capture_servie_depuis_les_resultats(self):
+        r = self.client.get("/api/captures/contact", params={"url": "https://a.fr"}, headers=self.h)
+        self.assertEqual((r.status_code, r.headers["content-type"]), (200, "image/png"))
+        self.assertIn(b"Mon_Site_contact", r.content)
+        self.assertEqual(self.client.get("/api/captures/contact", params={"url": "https://inconnu.fr"}, headers=self.h).status_code, 404)
+        self.assertEqual(self.client.get("/api/captures/..%2Fx", params={"url": "https://a.fr"}, headers=self.h).status_code, 404)
+        self.assertEqual(self.client.get("/api/captures/contact", params={"url": "https://a.fr"}).status_code, 401)
+
+    def test_verdict_range_les_captures_signalees_et_suit_l_audit(self):
+        post = lambda verdict: self.client.post("/api/ia-verdicts", json={"url": "https://a.fr", "verdict": verdict}, headers=self.h)
+        r = post("broken")
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(r.json()["verdict"]["flagged"], ["contact"])  # l'accueil (92) n'est pas signalé
+        self.assertEqual(os.listdir(os.path.join(self.labels, "broken"))[0][:16], "Mon_Site_contact")
+        self.assertEqual(self.client.get("/api/sites/overview", headers=self.h).json()["sites"][0]["verdict"]["verdict"], "broken")
+
+        # Changement d'avis : la copie passe de broken à healthy.
+        post("healthy")
+        self.assertEqual(os.listdir(os.path.join(self.labels, "broken")), [])
+        self.assertEqual(len(os.listdir(os.path.join(self.labels, "healthy"))), 1)
+
+        # Nouvel audit : l'ancien verdict ne s'applique plus.
+        self.write(self.parc_last, {"finished_at": "2026-12-01 10:00:00"})
+        self.assertIsNone(self.client.get("/api/sites/overview", headers=self.h).json()["sites"][0]["verdict"])
+
+        # Retrait du verdict : la copie disparaît.
+        post(None)
+        self.assertEqual(os.listdir(os.path.join(self.labels, "healthy")), [])
+        self.assertEqual(post("autre").status_code, 400)
 
 
 class SiteJobRunnerTests(TempFiles):

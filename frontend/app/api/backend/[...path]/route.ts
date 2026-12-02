@@ -35,11 +35,12 @@ async function proxy(request: NextRequest, path: string[]) {
     return NextResponse.json({ detail: "Backend injoignable" }, { status: 502 });
   }
 
-  const body = await response.text();
-  return new NextResponse(body, {
-    status: response.status,
-    headers: { "Content-Type": response.headers.get("Content-Type") || "application/json" },
-  });
+  // En binaire : les captures d'écran passent aussi par ce proxy (un .text() corromprait l'image).
+  const body = await response.arrayBuffer();
+  const headers: Record<string, string> = { "Content-Type": response.headers.get("Content-Type") || "application/json" };
+  const cacheControl = response.headers.get("Cache-Control");
+  if (cacheControl) headers["Cache-Control"] = cacheControl;
+  return new NextResponse(body, { status: response.status, headers });
 }
 
 export async function GET(request: NextRequest, { params }: { params: Promise<{ path: string[] }> }) {

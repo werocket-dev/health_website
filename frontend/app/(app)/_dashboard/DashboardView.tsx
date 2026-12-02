@@ -7,6 +7,7 @@ import { Icon, type IconName } from "@/components/layout/icons";
 import { errorDetail, useSiteJob, type Scope } from "@/lib/jobs";
 import { formatAgo, formatDateTime, parseUtc } from "@/lib/format";
 import { useOperations, type Operation, type OperationsState } from "@/lib/operations";
+import { compareVersions, isWordPressOutdated, useLatestWordPress } from "@/lib/wordpress";
 import { API_URL, type RecapData } from "../../recap/recapData";
 import { TestControls } from "../../test/TestControls";
 
@@ -39,17 +40,6 @@ function someNames(names: (string | null | undefined)[], max = 2): string {
 function shortDate(value: string | null | undefined): string | null {
   const date = parseUtc(value);
   return date ? date.toLocaleDateString("fr-FR", { day: "numeric", month: "long" }) : null;
-}
-
-/** Compare deux versions « 6.8.1 » : négatif si a < b. */
-function compareVersions(a: string, b: string): number {
-  const pa = a.split(".").map((n) => parseInt(n, 10) || 0);
-  const pb = b.split(".").map((n) => parseInt(n, 10) || 0);
-  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
-    const diff = (pa[i] ?? 0) - (pb[i] ?? 0);
-    if (diff) return diff;
-  }
-  return 0;
 }
 
 function Card({ children, className = "" }: { children: ReactNode; className?: string }) {
@@ -88,18 +78,6 @@ function useRecap(scope: Scope, reloadKey: number) {
     };
   }, [requestKey, scope]);
   return { data: loaded.data, loading: loaded.key !== requestKey, error: loaded.error };
-}
-
-/** Dernière version de WordPress publiée (api.wordpress.org), null si inconnue. */
-function useLatestWordPress() {
-  const [latest, setLatest] = useState<string | null>(null);
-  useEffect(() => {
-    fetch("https://api.wordpress.org/core/version-check/1.7/")
-      .then((r) => r.json())
-      .then((d) => setLatest(d?.offers?.[0]?.version ?? null))
-      .catch(() => {});
-  }, []);
-  return latest;
 }
 
 /** Audit complet du parc (captures + IA + versions) : lancement et suivi de /progress, repris s'il tourne déjà. */
@@ -356,7 +334,7 @@ function buildToDos(data: RecapData, latestWp: string | null): ToDo[] {
     });
   }
 
-  const outdatedWp = latestWp ? (data.wp_versions ?? []).filter((s) => compareVersions(s.version, latestWp) < 0) : [];
+  const outdatedWp = (data.wp_versions ?? []).filter((s) => isWordPressOutdated(s.version, latestWp));
   if (outdatedWp.length) {
     const versions = Array.from(new Set(outdatedWp.map((s) => s.version))).sort(compareVersions);
     rows.push({

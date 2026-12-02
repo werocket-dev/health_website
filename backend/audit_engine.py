@@ -40,8 +40,9 @@ from services.plugin_updates import check_updates_api, build_plugins_payload
 # --- INITIALISATION ---
 load_dotenv()
 
-# Dossier pour les preuves visuelles
-SCREENSHOT_DIR = "screenshots_audit"
+# Dossier pour les preuves visuelles : dans data/ (volume Docker), pour que la fiche d'un site
+# puisse encore les montrer après un redéploiement.
+from services.captures import SCREENSHOT_DIR
 os.makedirs(SCREENSHOT_DIR, exist_ok=True)
 
 _TF_INFER_SCRIPT = os.path.join(os.path.dirname(__file__), "tf_infer.py")
