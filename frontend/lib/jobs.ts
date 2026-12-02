@@ -87,11 +87,11 @@ export function useResumeJob(kinds: string[], resume: (jobId: string, kind: stri
   }, [wanted]);
 }
 
-/** État d'un job site par site, tel que renvoyé par `/plugins/jobs/{id}`. */
+/** État d'un job site par site, tel que renvoyé par `/plugins/jobs/{id}` ou `/breakdance/jobs/{id}`. */
 export type SiteJobStatus<S> = { finished: boolean; aborted_reason?: string | null; sites: Record<string, S> };
 
 /**
- * Lancement et suivi d'un job site par site (installation, activation, désactivation, suppression) :
+ * Lancement et suivi d'un job site par site (installation, activation, désactivation, suppression, Breakdance) :
  * POST de lancement, sondage jusqu'à la fin, reprise automatique d'un job du même type déjà en cours
  * à l'ouverture du composant.
  *
@@ -104,6 +104,8 @@ export function useSiteJob<S extends { status: string }, K extends string>(optio
   onUpdate?: (status: SiteJobStatus<S> & Record<string, unknown>) => void;
   /** Libellé de l'action pour les messages d'erreur : « Échec du lancement de {noun} ». */
   noun: (kind: K) => string;
+  /** Chemin de suivi du job (par défaut `/plugins/jobs/{id}`). */
+  pollPath?: (jobId: string) => string;
 }) {
   const [sites, setSites] = useState<Record<string, S> | null>(null);
   const [kind, setKind] = useState<K | null>(null);
@@ -124,7 +126,7 @@ export function useSiteJob<S extends { status: string }, K extends string>(optio
     setKind(k);
     try {
       const done = await pollJob<SiteJobStatus<S> & Record<string, unknown>>(
-        `/plugins/jobs/${jobId}`,
+        latest.current.pollPath?.(jobId) ?? `/plugins/jobs/${jobId}`,
         (status) => {
           setSites(status.sites);
           setAbortReason(status.aborted_reason ?? null);
@@ -144,6 +146,7 @@ export function useSiteJob<S extends { status: string }, K extends string>(optio
     }
   };
 
+  /** `urls` : sites du job, affichés « En attente » le temps du lancement ; `body` est envoyé tel quel. */
   const start = async (k: K, launchPath: string, body: Record<string, unknown>, urls: string[]): Promise<boolean> => {
     setError(null);
     setAbortReason(null);
@@ -153,7 +156,7 @@ export function useSiteJob<S extends { status: string }, K extends string>(optio
     setSites(Object.fromEntries(urls.map((u) => [u, { status: "pending" } as S])));
     let jobId: string;
     try {
-      const { data } = await axios.post<{ job_id: string }>(`${API_URL}${launchPath}`, { ...body, urls });
+      const { data } = await axios.post<{ job_id: string }>(`${API_URL}${launchPath}`, body);
       jobId = data.job_id;
     } catch (e) {
       setError(errorDetail(e, `Échec du lancement de ${latest.current.noun(k)}`));

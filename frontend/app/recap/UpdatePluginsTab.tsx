@@ -1,0 +1,258 @@
+"use client";
+
+import axios from "axios";
+import { useMemo, useState } from "react";
+import { Card } from "@/components/ui/Card";
+import { BREAKDANCE_STATUS_LABEL, breakdanceJobColor, type BreakdanceInstall } from "./BreakdanceInstall";
+import { API_URL, mutedText, toggleAllIn, toggleIn, type PluginFrequency } from "./recapData";
+
+const MAX_CONSECUTIVE_FAILURES = 5;
+
+const RISK_LABELS: Record<string, string> = {
+  CRITIQUE: "Critique",
+  ÉLEVÉ: "Élevé",
+  MOYEN: "Moyen",
+  FAIBLE: "Faible",
+  INCONNU: "Inconnu",
+  AUCUN: "Aucun",
+};
+
+function riskColor(risk: string): { bg: string; color: string } {
+  switch (risk) {
+    case "CRITIQUE":
+      return { bg: "rgba(220,38,38,0.1)", color: "#dc2626" };
+    case "ÉLEVÉ":
+      return { bg: "rgba(234,88,12,0.1)", color: "#ea580c" };
+    case "MOYEN":
+      return { bg: "rgba(217,119,6,0.1)", color: "#d97706" };
+    case "FAIBLE":
+      return { bg: "rgba(0,226,138,0.12)", color: "#087A61" };
+    default:
+      return { bg: "rgba(23,25,28,0.06)", color: "rgba(23,25,28,0.55)" };
+  }
+}
+
+type UpdateState = "loading" | "success" | "error";
+
+/** Plugins à mettre à jour, par fréquence : mise à jour site par site via l'agent. */
+export function UpdatePluginsTab({ plugins, bd }: { plugins: PluginFrequency[]; bd: BreakdanceInstall }) {
+  const [query, setQuery] = useState("");
+  const [expanded, setExpanded] = useState<string | null>(null);
+  // Sites cochés, par plugin.
+  const [selected, setSelected] = useState<Record<string, Set<string>>>({});
+  const [updateState, setUpdateState] = useState<Record<string, UpdateState>>({});
+  const [notice, setNotice] = useState<string | null>(null);
+
+  // Sans recherche : les 15 plugins les plus fréquents. Avec : tous ceux qui correspondent
+  // (par nom de plugin, ou par site — alors seuls les sites correspondants sont listés).
+  const view = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return plugins.slice(0, 15);
+    return plugins.flatMap((p) => {
+      const nameMatch = p.plugin_name.toLowerCase().includes(q) || p.plugin_slug.toLowerCase().includes(q);
+      const sites = nameMatch
+        ? p.sites
+        : p.sites.filter((s) => s.client.toLowerCase().includes(q) || s.url.toLowerCase().includes(q));
+      if (sites.length === 0) return [];
+      const risk_counts = nameMatch
+        ? p.risk_counts
+        : sites.reduce<Record<string, number>>((acc, s) => ({ ...acc, [s.risk]: (acc[s.risk] ?? 0) + 1 }), {});
+      return [{ ...p, sites, sites_count: sites.length, risk_counts }];
+    });
+  }, [plugins, query]);
+
+  const handleBulkUpdate = async (pluginSlug: string) => {
+    const urls = Array.from(selected[pluginSlug] ?? []);
+    if (urls.length === 0) return;
+    setNotice(null);
+
+    // Garde-fou : une série d'échecs d'affilée signale un blocage (pare-feu, IP
+    // bannie, agent trop ancien). Insister multiplie les requêtes en erreur, ce qui
+    // peut faire bannir l'IP — on arrête et on le dit.
+    let consecutiveFailures = 0;
+    for (const url of urls) {
+      if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
+        setNotice(
+          `Mise à jour arrêtée après ${MAX_CONSECUTIVE_FAILURES} échecs consécutifs : ${urls.length - urls.indexOf(url)} site(s) non traité(s). Vérifie les erreurs avant de relancer.`
+        );
+        break;
+      }
+      const key = `${url}::${pluginSlug}`;
+      setUpdateState((prev) => ({ ...prev, [key]: "loading" }));
+      try {
+        await axios.post(`${API_URL}/update-plugin`, { url, plugin_slug: pluginSlug });
+        setUpdateState((prev) => ({ ...prev, [key]: "success" }));
+        consecutiveFailures = 0;
+      } catch {
+        setUpdateState((prev) => ({ ...prev, [key]: "error" }));
+        consecutiveFailures += 1;
+      }
+    }
+  };
+
+  const bdEntries = Object.entries(bd.sites);
+  const bdRunning = bd.job.running;
+
+  return (
+    <Card title="Plugins nécessitant une mise à jour, par fréquence">
+      {(bdRunning || bd.job.error || bdEntries.length > 0) && (
+        <div className="mb-4 rounded-lg p-3 space-y-1" style={{ background: "rgba(23,25,28,0.03)" }}>
+          <p className="text-xs font-medium" style={{ color: "var(--color-ink)" }}>
+            Installation de Breakdance{bdRunning ? " en cours…" : " terminée"}
+          </p>
+          {bd.job.error && (
+            <p className="text-xs" style={{ color: "#dc2626" }}>
+              {bd.job.error}
+            </p>
+          )}
+          {bd.job.abortReason && (
+            <p className="text-xs" style={{ color: "#b45309" }}>
+              Job arrêté : {bd.job.abortReason}
+            </p>
+          )}
+          {bdEntries.map(([url, job]) => (
+            <div key={url} className="flex items-start gap-3 text-xs">
+              <span className="flex-1" style={{ color: "var(--color-ink)" }}>
+                {url.replace(/^https?:\/\//, "")}
+              </span>
+              <span className="text-right" style={{ color: breakdanceJobColor(job) }}>
+                {BREAKDANCE_STATUS_LABEL[job.status]}
+                {job.status === "error" && job.message ? ` — ${job.message}` : ""}
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
+      <input
+        type="search"
+        value={query}
+        onChange={(e) => setQuery(e.target.value)}
+        placeholder="Rechercher un plugin ou un site (nom, URL)…"
+        className="w-full mb-4 px-3 py-2 rounded-lg border text-sm"
+        style={{ borderColor: "rgba(23,25,28,0.15)", color: "var(--color-ink)" }}
+      />
+      {view.length === 0 && (
+        <p className="text-sm" style={mutedText}>
+          {query.trim() ? "Aucun plugin ni site ne correspond à cette recherche." : "Aucun plugin à mettre à jour."}
+        </p>
+      )}
+      <div className="space-y-1.5">
+        {view.map((p) => {
+          const isExpanded = expanded === p.plugin_slug;
+          const sel = selected[p.plugin_slug] ?? new Set<string>();
+          const urls = p.sites.map((s) => s.url);
+          const allSelected = urls.length > 0 && urls.every((u) => sel.has(u));
+
+          return (
+            <div key={p.plugin_slug} className="rounded overflow-hidden" style={{ background: "rgba(23,25,28,0.02)" }}>
+              <button
+                onClick={() => setExpanded(isExpanded ? null : p.plugin_slug)}
+                className="w-full flex items-center justify-between text-sm py-1.5 px-3 cursor-pointer"
+              >
+                <span className="font-medium" style={{ color: "var(--color-ink)" }}>
+                  {p.plugin_name}
+                </span>
+                <div className="flex items-center gap-2">
+                  {Object.entries(p.risk_counts).map(([risk, count]) => {
+                    const { bg, color } = riskColor(risk);
+                    return (
+                      <span key={risk} className="px-2 py-0.5 rounded-full text-xs font-medium" style={{ background: bg, color }}>
+                        {RISK_LABELS[risk] ?? risk} × {count}
+                      </span>
+                    );
+                  })}
+                  <span
+                    className="px-2 py-0.5 rounded-full text-xs font-semibold"
+                    style={{ background: "rgba(23,25,28,0.08)", color: "var(--color-ink)" }}
+                  >
+                    {p.sites_count} site{p.sites_count > 1 ? "s" : ""}
+                  </span>
+                  <span style={{ color: "rgba(23,25,28,0.4)" }}>{isExpanded ? "▲" : "▼"}</span>
+                </div>
+              </button>
+
+              {isExpanded && (
+                <div className="px-3 pb-3 space-y-1">
+                  <div className="flex items-center justify-between py-1.5">
+                    <button
+                      onClick={() => setSelected((prev) => toggleAllIn(prev, p.plugin_slug, urls))}
+                      className="text-xs font-medium cursor-pointer hover:underline"
+                      style={{ color: "var(--color-deep-teal)" }}
+                    >
+                      {allSelected ? "Tout désélectionner" : "Tout sélectionner"}
+                    </button>
+                    {notice && (
+                      <span className="text-xs mr-3" style={{ color: "#b45309" }}>
+                        {notice}
+                      </span>
+                    )}
+                    <button
+                      onClick={() => handleBulkUpdate(p.plugin_slug)}
+                      disabled={sel.size === 0}
+                      className="px-3 py-1 rounded-full text-xs font-medium cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                      style={{ background: "var(--color-neon)", color: "var(--color-ink)" }}
+                    >
+                      Mettre à jour la sélection ({sel.size})
+                    </button>
+                  </div>
+                  {p.sites.map((site) => {
+                    const status = updateState[`${site.url}::${p.plugin_slug}`];
+                    const bdJob = bd.sites[site.url];
+                    const { color } = riskColor(site.risk);
+                    return (
+                      <label
+                        key={site.url}
+                        className="flex items-center gap-2 text-xs py-1 px-2 rounded cursor-pointer"
+                        style={{ background: "rgba(255,255,255,0.6)" }}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={sel.has(site.url)}
+                          onChange={() => setSelected((prev) => toggleIn(prev, p.plugin_slug, site.url))}
+                        />
+                        <span className="flex-1" style={{ color: "var(--color-ink)" }}>
+                          {site.client}
+                        </span>
+                        <span style={{ color }}>{RISK_LABELS[site.risk] ?? site.risk}</span>
+                        {status && (
+                          <span
+                            style={{
+                              color: status === "success" ? "#087A61" : status === "error" ? "#dc2626" : "rgba(23,25,28,0.5)",
+                            }}
+                          >
+                            {status === "loading" ? "..." : status === "success" ? "✓ OK" : "✗ Erreur"}
+                          </span>
+                        )}
+                        {p.plugin_slug === "breakdance" && bdJob && (
+                          <span title={bdJob.message} style={{ color: breakdanceJobColor(bdJob) }}>
+                            {BREAKDANCE_STATUS_LABEL[bdJob.status]}
+                            {bdJob.status === "error" && bdJob.message ? ` — ${bdJob.message}` : ""}
+                          </span>
+                        )}
+                        {/* Mise à jour Breakdance refusée (licence) : on propose de réinstaller depuis le zip. */}
+                        {status === "error" && p.plugin_slug === "breakdance" && (
+                          <button
+                            onClick={(e) => {
+                              e.preventDefault();
+                              bd.setTargets(new Set([site.url]));
+                              bd.setShowModal(true);
+                            }}
+                            disabled={bdRunning}
+                            className="px-2 py-0.5 rounded-full text-xs font-medium cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
+                            style={{ background: "var(--color-ink)", color: "var(--color-white)" }}
+                          >
+                            {bdRunning ? "Installation en cours…" : "Installer la nouvelle version"}
+                          </button>
+                        )}
+                      </label>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </Card>
+  );
+}

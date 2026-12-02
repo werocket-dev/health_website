@@ -163,10 +163,12 @@ export function AddPluginTab({ onInstalled, scope = "parc" }: { onInstalled: () 
     );
     if (!confirmed) return;
 
+    const urls = Array.from(selectedUrls);
     const started = job.start("install", "/plugins/install", {
       slug: selectedZip.slug,
+      urls,
       license_key: licenseKey.trim() || null, // le backend ne l'applique qu'à Breakdance
-    }, Array.from(selectedUrls));
+    }, urls);
     setLicenseKey("");
     await started;
   };
