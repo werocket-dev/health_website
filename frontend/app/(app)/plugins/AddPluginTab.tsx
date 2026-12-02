@@ -182,6 +182,7 @@ export function AddPluginTab({
       {
         slug: selectedZip.slug,
         urls,
+        scope,
         license_key: licenseKey.trim() || null, // le backend ne l'applique qu'à Breakdance
       },
       urls,

@@ -2,8 +2,11 @@
 
 Chaque verdict copie les captures signalées dans data/ia_labels/broken ou data/ia_labels/healthy,
 au format attendu par les scripts d'entraînement (scripts_entrainement) : de quoi réentraîner le
-modèle sur ses propres erreurs. Un verdict vaut pour un audit donné : après un nouvel audit, les
-captures ont changé et il faut un nouveau verdict.
+modèle sur ses propres erreurs.
+
+Un verdict est rangé par périmètre et par site (le parc et l'onglet Test ne s'écrasent pas), et vaut
+tant que les captures jugées n'ont pas été refaites : un nouvel audit de CE site demande un nouvel
+avis, un audit d'autres sites ne change rien.
 """
 
 import json
@@ -12,7 +15,7 @@ import shutil
 import threading
 from typing import Optional
 
-from .captures import capture_path, file_stem
+from .captures import capture_path, file_stem, taken_at
 from .config import DATA_DIR
 from .json_store import write_json_atomic
 from .operations_log import now_utc
@@ -24,6 +27,10 @@ VERDICTS = ("broken", "healthy")
 _lock = threading.Lock()
 
 
+def _key(scope: str, url: str) -> str:
+    return f"{scope}:{url}"
+
+
 def read_all(path: Optional[str] = None) -> dict:
     try:
         with open(path or VERDICTS_FILE, "r", encoding="utf-8") as f:
@@ -33,23 +40,30 @@ def read_all(path: Optional[str] = None) -> dict:
     return data if isinstance(data, dict) else {}
 
 
-def current(url: str, audit_at: Optional[str], verdicts: Optional[dict] = None) -> Optional[dict]:
-    """Verdict du site pour l'audit affiché (None s'il date d'un autre audit ou n'existe pas)."""
-    entry = (verdicts if verdicts is not None else read_all()).get(url)
-    if entry and entry.get("audit_at") == audit_at:
-        return entry
-    return None
+def _captures_taken_at(url: str, scope: str, captures: list[str]) -> dict:
+    """Heure de prise des captures du site (None pour une capture absente)."""
+    return {c: (taken_at(p) if (p := capture_path(url, c, scope)) else None) for c in captures}
 
 
-def save(url: str, client: Optional[str], verdict: Optional[str], scores: dict, flagged: list[str],
-         audit_at: Optional[str], scope: str) -> Optional[dict]:
+def current(url: str, scope: str, verdicts: Optional[dict] = None) -> Optional[dict]:
+    """Verdict du site s'il porte encore sur les captures affichées (None sinon, ou s'il n'existe pas)."""
+    entry = (verdicts if verdicts is not None else read_all()).get(_key(scope, url))
+    if not entry:
+        return None
+    judged = entry.get("captures_taken_at") or {}
+    if not judged or _captures_taken_at(url, scope, list(judged)) != judged:
+        return None  # captures refaites depuis le verdict
+    return entry
+
+
+def save(url: str, verdict: Optional[str], scores: dict, flagged: list[str], scope: str) -> Optional[dict]:
     """Enregistre (ou retire, verdict=None) le verdict du site et range les captures signalées
     dans le dossier d'entraînement correspondant. Un changement d'avis déplace les copies."""
     if verdict is not None and verdict not in VERDICTS:
         raise ValueError(f"verdict invalide : {verdict!r}")
     with _lock:
         verdicts = read_all()
-        previous = verdicts.pop(url, None)
+        previous = verdicts.pop(_key(scope, url), None)
         for copy in (previous or {}).get("labels", []):
             try:
                 os.remove(os.path.join(LABELS_DIR, copy))
@@ -63,16 +77,17 @@ def save(url: str, client: Optional[str], verdict: Optional[str], scores: dict, 
             os.makedirs(os.path.join(LABELS_DIR, verdict), exist_ok=True)
             labels = []
             for capture in flagged:
-                source = capture_path(client, capture)
+                source = capture_path(url, capture, scope)
                 if not source:
                     continue
-                name = f"{verdict}/{file_stem(client)}_{capture}_{stamp}.png"
+                name = f"{verdict}/{file_stem(url)}_{capture}_{stamp}.png"
                 shutil.copyfile(source, os.path.join(LABELS_DIR, name))
                 labels.append(name)
             entry = {
-                "verdict": verdict, "client": client, "scope": scope, "audit_at": audit_at,
-                "decided_at": decided_at, "scores": scores, "flagged": flagged, "labels": labels,
+                "verdict": verdict, "url": url, "scope": scope, "decided_at": decided_at,
+                "scores": scores, "flagged": flagged, "labels": labels,
+                "captures_taken_at": _captures_taken_at(url, scope, flagged),
             }
-            verdicts[url] = entry
+            verdicts[_key(scope, url)] = entry
         write_json_atomic(VERDICTS_FILE, verdicts)
         return entry

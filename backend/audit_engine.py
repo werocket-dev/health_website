@@ -42,7 +42,7 @@ load_dotenv()
 
 # Dossier pour les preuves visuelles (volume Dokploy /app/screenshots_audit) : la fiche d'un site
 # les affiche dans la page Sites.
-from services.captures import SCREENSHOT_DIR
+from services.captures import SCREENSHOT_DIR, new_capture_path
 os.makedirs(SCREENSHOT_DIR, exist_ok=True)
 
 _TF_INFER_SCRIPT = os.path.join(os.path.dirname(__file__), "tf_infer.py")
@@ -217,8 +217,8 @@ async def run_audit(sites_list=None, progress_callback=None, limit=None, random_
             url = raw_url.strip().split(" ")[0]
             if not url.startswith("http"): url = "https://" + url
 
-            clean_name = project_name.replace(" ", "_").replace("/", "-")
-            img_path = f"{SCREENSHOT_DIR}/{clean_name}.png"
+            # Nommée d'après l'adresse du site, dans le dossier de son périmètre (parc ou test).
+            img_path = new_capture_path(url, "accueil", scope)
 
             print(f"🔎 [{idx}/{len(sites)}] Audit : {project_name}...")
 
@@ -246,7 +246,7 @@ async def run_audit(sites_list=None, progress_callback=None, limit=None, random_
                 # Capture mobile — contexte séparé avec un viewport fixe (390x844) qui
                 # matche celui utilisé pour générer le dataset d'entraînement, pour que
                 # l'IA évalue un rendu mobile réaliste plutôt qu'un desktop redimensionné.
-                mobile_img_path = f"{SCREENSHOT_DIR}/{clean_name}_mobile.png"
+                mobile_img_path = new_capture_path(url, "mobile", scope)
                 try:
                     mobile_context = await browser.new_context(
                         viewport=cs.MOBILE_VIEWPORT,
@@ -270,7 +270,7 @@ async def run_audit(sites_list=None, progress_callback=None, limit=None, random_
                         response = await page.goto(contact_url, wait_until="load", timeout=cs.CONTACT_TIMEOUT_MS)
                         if response and response.status == 200:
                             await page.wait_for_timeout(cs.CONTACT_WAIT_AFTER_LOAD_MS)
-                            _contact_path = f"{SCREENSHOT_DIR}/{clean_name}_contact.png"
+                            _contact_path = new_capture_path(url, "contact", scope)
                             await page.screenshot(path=_contact_path)
                             contact_img_path = _contact_path
                             break

@@ -758,6 +758,7 @@ class BreakdanceInstallSite(BaseModel):
 
 class BreakdanceInstallRequest(BaseModel):
     sites: List[BreakdanceInstallSite]
+    scope: str = "parc"  # périmètre affiché au lancement : sert au journal des opérations (badge TEST)
 
 _BD_CONCURRENCY = 2
 _BD_PACE_SECONDS = (1.0, 2.5)  # pause par worker entre deux sites : on évite la rafale
@@ -832,7 +833,8 @@ async def _run_breakdance_job(job_id: str, sites: List[BreakdanceInstallSite]):
         await asyncio.gather(*(one(s) for s in sites))
     finally:
         job["finished"] = True
-        operations_log.record("breakdance", started_at=job.get("started_at"), detail=job.get("title") or "Breakdance",
+        operations_log.record("breakdance", started_at=job.get("started_at"), scope=job.get("scope"),
+                              detail=job.get("title") or "Breakdance",
                               counts=operations_log.summarize_sites(job["sites"]))
 
 @app.post("/api/breakdance/install-and-activate", dependencies=[Depends(require_api_key)])
@@ -843,6 +845,7 @@ async def breakdance_install_and_activate(request: Request, body: BreakdanceInst
     de plusieurs minutes dépasserait les timeouts du proxy : on renvoie un job_id
     à interroger via GET /api/breakdance/jobs/{job_id}.
     """
+    _results_files(body.scope)  # valide le scope
     import asyncio, uuid
     if not breakdance_zip.get_meta():
         raise HTTPException(status_code=400, detail="Aucun zip Breakdance uploadé")
@@ -864,6 +867,7 @@ async def breakdance_install_and_activate(request: Request, body: BreakdanceInst
         "finished": False,
         "aborted_reason": None,
         "kind": "breakdance",
+        "scope": body.scope,
         "title": f"Breakdance {(breakdance_zip.get_meta() or {}).get('version') or ''}".strip(),
         "started_at": operations_log.now_utc(),
         "sites": {s.url: {"status": "pending"} for s in sites},
@@ -899,7 +903,7 @@ def list_sites(scope: str = "parc"):
 # PAGE SITES — vue d'ensemble, captures, verdicts sur les alertes de l'IA
 # ============================================================================
 
-def _site_overview(d: dict, verdicts: dict, audit_at: Optional[str]) -> dict:
+def _site_overview(d: dict, verdicts: dict, scope: str) -> dict:
     """Ce que la page Sites affiche d'un site : la ligne du tableau et sa fiche."""
     scores = _ia_scores(d)
     classe = None if _is_http_error(d) else _ia_classe(scores)
@@ -908,7 +912,7 @@ def _site_overview(d: dict, verdicts: dict, audit_at: Optional[str]) -> dict:
         # Une capture sans statut n'a pas été faite à ce dernier audit : l'ancien fichier serait trompeur.
         if not d.get(status_key) or d.get(status_key) == "N/A":
             continue
-        path = captures.capture_path(d.get("client"), capture)
+        path = captures.capture_path(d.get("url"), capture, scope)
         if path:
             shots[capture] = {"taken_at": captures.taken_at(path), "score": scores.get(capture)}
     breakdance = (d.get("licenses") or {}).get("breakdance")
@@ -923,7 +927,7 @@ def _site_overview(d: dict, verdicts: dict, audit_at: Optional[str]) -> dict:
             "pire_score": min(scores.values()) if scores else None,
         },
         "captures": shots,
-        "verdict": ia_verdicts.current(d.get("url"), audit_at, verdicts),
+        "verdict": ia_verdicts.current(d.get("url"), scope, verdicts),
         "wp_version": d.get("wp_version"),
         "php_version": d.get("php_version"),
         "php_obsolete": is_php_obsolete(d.get("php_version") or ""),
@@ -946,7 +950,7 @@ def sites_overview(scope: str = "parc"):
     results_file, last_audit_file = _results_files(scope)
     audit_at = _read_last_audit_finished_at(last_audit_file)
     verdicts = ia_verdicts.read_all()
-    sites = [_site_overview(d, verdicts, audit_at) for d in _read_entries(results_file) if isinstance(d, dict) and d.get("url")]
+    sites = [_site_overview(d, verdicts, scope) for d in _read_entries(results_file) if isinstance(d, dict) and d.get("url")]
     return {"sites": sites, "last_audit_finished_at": audit_at}
 
 def _find_entry(scope: str, url: str) -> dict:
@@ -961,7 +965,7 @@ def get_capture(capture: str, url: str, scope: str = "parc"):
     les résultats : la requête ne choisit jamais un chemin."""
     if capture not in captures.CAPTURES:
         raise HTTPException(status_code=404, detail="Capture inconnue")
-    path = captures.capture_path(_find_entry(scope, url).get("client"), capture)
+    path = captures.capture_path(_find_entry(scope, url).get("url"), capture, scope)
     if not path:
         raise HTTPException(status_code=404, detail="Pas de capture pour ce site")
     return FileResponse(path, media_type="image/png", headers={"Cache-Control": "private, max-age=300"})
@@ -977,14 +981,12 @@ def set_ia_verdict(body: IaVerdictRequest):
     dans data/ia_labels/broken ou healthy pour réentraîner le modèle."""
     if body.verdict is not None and body.verdict not in ia_verdicts.VERDICTS:
         raise HTTPException(status_code=400, detail="Verdict invalide (broken ou healthy)")
-    results_file, last_audit_file = _results_files(body.scope)
     d = _find_entry(body.scope, body.url)
     scores = _ia_scores(d)
     flagged = [c for c, score in scores.items() if score <= IA_SEUIL_OK]
     if body.verdict is not None and not flagged:
         raise HTTPException(status_code=400, detail="Aucune capture signalée par l'IA sur ce site")
-    entry = ia_verdicts.save(body.url, d.get("client"), body.verdict, scores, flagged,
-                             _read_last_audit_finished_at(last_audit_file), body.scope)
+    entry = ia_verdicts.save(body.url, body.verdict, scores, flagged, body.scope)
     return {"verdict": entry}
 
 @app.post("/api/plugins/zip", dependencies=[Depends(require_api_key)])
@@ -1039,10 +1041,12 @@ class PluginInstallRequest(BaseModel):
     slug: str
     urls: List[str]
     license_key: Optional[str] = None # Breakdance uniquement : appliquée après l'installation
+    scope: str = "parc"  # périmètre affiché au lancement : sert au journal des opérations (badge TEST)
 
 class PluginActionRequest(BaseModel):
     plugin_path: str
     urls: List[str]
+    scope: str = "parc"  # périmètre affiché au lancement : sert au journal des opérations (badge TEST)
 
 class PluginRefreshRequest(BaseModel):
     scope: str = "parc"
@@ -1171,6 +1175,7 @@ async def install_plugin_on_sites(request: Request, body: PluginInstallRequest):
     """Installe (ou met à jour) le zip stocké sur les sites choisis, en arrière-plan. Suivi par
     GET /api/plugins/jobs/{job_id}. Un plugin déjà présent est remplacé en gardant son état
     d'activation ; une nouvelle installation est activée."""
+    _results_files(body.scope)  # valide le scope
     meta = plugin_zip.get_meta(body.slug)
     if not meta:
         raise HTTPException(status_code=404, detail="Zip introuvable : uploade-le d'abord")
@@ -1187,7 +1192,7 @@ async def install_plugin_on_sites(request: Request, body: PluginInstallRequest):
     print(f"[audit] /api/plugins/install from {request.client.host} plugin={body.slug} v{meta['version']} sites={len(urls)}")
     job_id = _start_site_job(
         "install", body.slug, urls, _install_action(body.slug, body.license_key), f"installation {body.slug}",
-        title=f"{meta.get('name') or body.slug} {meta.get('version') or ''}".strip(),
+        title=f"{meta.get('name') or body.slug} {meta.get('version') or ''}".strip(), scope=body.scope,
     )
     return {"job_id": job_id}
 
@@ -1272,6 +1277,7 @@ async def _run_plugin_action_job(job_id: str, kind: str, plugin_path: str, urls:
 async def _start_plugin_action(request: Request, kind: str, body: PluginActionRequest) -> dict:
     """Valide la demande puis lance l'action sur les sites choisis, en arrière-plan.
     Suivi par GET /api/plugins/jobs/{job_id}, comme l'installation."""
+    _results_files(body.scope)  # valide le scope
     if not _PLUGIN_PATH_RE.match(body.plugin_path):
         raise HTTPException(status_code=400, detail="Chemin de plugin invalide (attendu : dossier/fichier.php)")
     if body.plugin_path.split("/")[0] == AGENT_PLUGIN_FOLDER:
@@ -1285,7 +1291,8 @@ async def _start_plugin_action(request: Request, kind: str, body: PluginActionRe
     label = f"{_PLUGIN_ACTIONS[kind]['label']} {body.plugin_path}"
     print(f"[audit] /api/plugins/{kind} from {request.client.host} plugin={body.plugin_path} sites={len(urls)}")
     job_id = _start_site_job(kind, body.plugin_path, urls, _plugin_action(kind, body.plugin_path), label,
-                             refresh_after=not _refreshes_itself(kind), title=_plugin_display_name(body.plugin_path))
+                             refresh_after=not _refreshes_itself(kind), title=_plugin_display_name(body.plugin_path),
+                             scope=body.scope)
     return {"job_id": job_id}
 
 def _plugin_display_name(plugin_path: str) -> str:

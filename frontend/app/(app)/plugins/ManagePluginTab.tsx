@@ -228,7 +228,7 @@ export function ManagePluginTab({
     if (urls.length === 0 || !confirmAction(plugin, action, urls.length)) return;
 
     setJobPlugin(plugin.plugin_name);
-    const done = await job.start(action, `/plugins/${action}`, { plugin_path: plugin.plugin_path, urls }, urls);
+    const done = await job.start(action, `/plugins/${action}`, { plugin_path: plugin.plugin_path, urls, scope }, urls);
     // Les sites traités sortent de la sélection : leur état a changé, le bouton s'inverse au rechargement.
     if (done) {
       setSelected((prev) => {

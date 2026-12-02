@@ -472,8 +472,8 @@ function IaCard({ data }: { data: RecapData }) {
   }
 
   const rows = [
-    { label: "À corriger", hint: "< 50 % · le site semble cassé", count: ia.a_corriger.length, color: RED, href: sitesLink("ia-a-corriger") },
-    { label: "À vérifier", hint: "50 à 70 % · légers défauts", count: ia.a_verifier.length, color: ORANGE, href: sitesLink("ia-a-verifier") },
+    { label: "À corriger", hint: "≤ 50 % · le site semble cassé", count: ia.a_corriger.length, color: RED, href: sitesLink("ia-a-corriger") },
+    { label: "À vérifier", hint: "51 à 70 % · légers défauts", count: ia.a_verifier.length, color: ORANGE, href: sitesLink("ia-a-verifier") },
     { label: "OK", hint: "> 70 %", count: ia.ok, color: GREEN, href: "/sites" },
   ];
   const scored = rows.reduce((n, r) => n + r.count, 0);

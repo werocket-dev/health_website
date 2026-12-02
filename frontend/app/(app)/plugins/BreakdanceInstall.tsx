@@ -2,7 +2,7 @@
 
 import axios from "axios";
 import { useEffect, useState } from "react";
-import { errorDetail, useSiteJob } from "@/lib/jobs";
+import { errorDetail, useSiteJob, type Scope } from "@/lib/jobs";
 import { API_URL, mutedText } from "@/lib/recap";
 
 export type BreakdanceZip = {
@@ -42,7 +42,7 @@ export function formatSize(bytes: number): string {
  * Installation de Breakdance (zip de la plateforme + clé de licence) sur les sites choisis.
  * Partagée par les onglets « Mettre à jour » (bouton sur un site en erreur) et « Licences Breakdance ».
  */
-export function useBreakdanceInstall(onFinished: () => void) {
+export function useBreakdanceInstall(onFinished: () => void, scope: Scope) {
   const [zip, setZip] = useState<BreakdanceZip | null>(null);
   const [uploadProgress, setUploadProgress] = useState<number | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
@@ -89,7 +89,7 @@ export function useBreakdanceInstall(onFinished: () => void) {
     await job.start(
       "breakdance",
       "/breakdance/install-and-activate",
-      { sites: urls.map((url) => ({ url, license_key: key })) },
+      { sites: urls.map((url) => ({ url, license_key: key })), scope },
       urls,
       () => setLicenseKey("") // gardée si le lancement est refusé
     );

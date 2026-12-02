@@ -85,7 +85,7 @@ export function siteIssues(s: SiteOverview, latestWp: string | null): { label: s
   if (s.ia.classe === "a_corriger") issues.push({ label: "IA à corriger", level: 0 });
   if (isHttpError(s)) issues.push({ label: `Erreur HTTP ${s.http_status}`, level: 0 });
   if (s.maj_critique) issues.push({ label: "MAJ critique", level: 0 });
-  if (isWordPressOutdated(s.wp_version, latestWp)) issues.push({ label: "WordPress", level: 1 });
+  if (isWordPressOutdated(s.wp_version, latestWp)) issues.push({ label: "WordPress", level: 0 }); // « Urgent », comme au tableau de bord
   if (s.licence_a_verifier) issues.push({ label: "Licence", level: 1 });
   if (s.ia.classe === "a_verifier") issues.push({ label: "IA à vérifier", level: 1 });
   if (s.php_obsolete) issues.push({ label: "PHP obsolète", level: 1 });

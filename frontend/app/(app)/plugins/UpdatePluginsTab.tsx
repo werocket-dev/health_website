@@ -97,8 +97,11 @@ export function UpdatePluginsTab({
     });
   }, [plugins, query, risk]);
 
-  const handleBulkUpdate = async (pluginSlug: string) => {
-    const urls = Array.from(selected[pluginSlug] ?? []);
+  /** `shown` : sites affichés pour ce plugin. Un site coché puis masqué (filtre de risque, recherche)
+   *  n'est jamais mis à jour sans qu'on le voie. */
+  const handleBulkUpdate = async (pluginSlug: string, shown: string[]) => {
+    const chosen = selected[pluginSlug] ?? new Set<string>();
+    const urls = shown.filter((u) => chosen.has(u));
     if (urls.length === 0) return;
     setNotice(null);
 
@@ -207,6 +210,7 @@ export function UpdatePluginsTab({
           const sel = selected[p.plugin_slug] ?? new Set<string>();
           const urls = p.sites.map((s) => s.url);
           const allSelected = urls.length > 0 && urls.every((u) => sel.has(u));
+          const selectedShown = urls.filter((u) => sel.has(u)).length;
 
           return (
             <div key={p.plugin_slug} className="rounded overflow-hidden" style={{ background: "rgba(23,25,28,0.02)" }}>
@@ -252,12 +256,12 @@ export function UpdatePluginsTab({
                       </span>
                     )}
                     <button
-                      onClick={() => handleBulkUpdate(p.plugin_slug)}
-                      disabled={sel.size === 0}
+                      onClick={() => handleBulkUpdate(p.plugin_slug, urls)}
+                      disabled={selectedShown === 0}
                       className="px-3 py-1 rounded-full text-xs font-medium cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                       style={{ background: "var(--color-neon)", color: "var(--color-ink)" }}
                     >
-                      Mettre à jour la sélection ({sel.size})
+                      Mettre à jour la sélection ({selectedShown})
                     </button>
                   </div>
                   {p.sites.map((site) => {

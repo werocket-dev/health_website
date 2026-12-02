@@ -51,7 +51,7 @@ export function PluginsView({ scope }: { scope: Scope }) {
   const reload = useCallback(() => setReloadKey((n) => n + 1), []);
   const { data, loading, error } = useRecap(scope, reloadKey);
   // Installation de Breakdance : lancée depuis « Mises à jour » (site en erreur) ou « Licences Breakdance ».
-  const bd = useBreakdanceInstall(reload);
+  const bd = useBreakdanceInstall(reload, scope);
   // Job en cours dans Installer / Activer / Supprimer : on ne change pas d'onglet tant qu'il tourne.
   const [busy, setBusy] = useState(false);
 
