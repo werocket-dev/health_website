@@ -1,4 +1,10 @@
-// Données du récap (/api/recap) et petits utilitaires d'affichage partagés par ses onglets.
+"use client";
+
+import axios from "axios";
+import { useEffect, useState } from "react";
+import type { Scope } from "./jobs";
+
+// Données du récap (/api/recap) : tableau de bord et rubrique Plugins, avec quelques utilitaires d'affichage.
 
 export const API_URL = "/api/backend";
 
@@ -106,4 +112,34 @@ export function toggleAllIn(prev: Record<string, Set<string>>, key: string, valu
   const current = prev[key] ?? new Set<string>();
   const allSelected = values.every((v) => current.has(v));
   return { ...prev, [key]: new Set(allSelected ? [] : values) };
+}
+
+/** Récap du périmètre, rechargé à la demande. Les données précédentes restent affichées pendant le rechargement. */
+export function useRecap(scope: Scope, reloadKey: number) {
+  const requestKey = `${scope}:${reloadKey}`;
+  const [loaded, setLoaded] = useState<{ key: string; data: RecapData | null; error: string | null }>({
+    key: "",
+    data: null,
+    error: null,
+  });
+  useEffect(() => {
+    let cancelled = false;
+    axios
+      .get<RecapData>(`${API_URL}/recap`, { params: { scope } })
+      .then(({ data }) => {
+        if (!cancelled) setLoaded({ key: requestKey, data, error: null });
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setLoaded((prev) => ({
+          key: requestKey,
+          data: prev.data,
+          error: "Impossible de charger le tableau de bord (souvent un souci réseau passager — réessaie dans quelques secondes).",
+        }));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [requestKey, scope]);
+  return { data: loaded.data, loading: loaded.key !== requestKey, error: loaded.error };
 }

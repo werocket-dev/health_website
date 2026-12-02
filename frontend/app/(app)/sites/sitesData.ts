@@ -59,7 +59,8 @@ export type Filter =
   | "erreur-http"
   | "licence"
   | "php-obsolete"
-  | "wp-a-mettre-a-jour";
+  | "wp-a-mettre-a-jour"
+  | "trop-de-themes";
 
 export const FILTERS: { id: Filter; label: string }[] = [
   { id: "tous", label: "Tous" },
@@ -70,7 +71,11 @@ export const FILTERS: { id: Filter; label: string }[] = [
   { id: "licence", label: "Licence à vérifier" },
   { id: "php-obsolete", label: "PHP obsolète" },
   { id: "wp-a-mettre-a-jour", label: "WordPress à mettre à jour" },
+  { id: "trop-de-themes", label: "Trop de thèmes" },
 ];
+
+/** Plus de 3 thèmes installés : les inutilisés se suppriment depuis la fiche du site. */
+export const hasTooManyThemes = (s: SiteOverview) => s.themes.length > 3;
 
 export const isFilter = (value: string | null): value is Filter => FILTERS.some((f) => f.id === value);
 
@@ -105,6 +110,8 @@ export function matchesFilter(s: SiteOverview, filter: Filter, latestWp: string 
       return s.php_obsolete;
     case "wp-a-mettre-a-jour":
       return isWordPressOutdated(s.wp_version, latestWp);
+    case "trop-de-themes":
+      return hasTooManyThemes(s);
   }
 }
 

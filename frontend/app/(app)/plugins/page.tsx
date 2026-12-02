@@ -1,22 +1,16 @@
 "use client";
 
+import { Suspense } from "react";
 import { useScope } from "@/lib/scope";
-import { RecapView } from "../../recap/RecapView";
+import { PluginsView } from "./PluginsView";
 
-// Actions sur le parc (mises à jour, thèmes, licences Breakdance, gestion des plugins). La clé
-// repart de zéro au changement de périmètre : pas de sélection du parc appliquée à l'échantillon.
+// Nouvelle clé au changement de périmètre : pas de sélection du parc appliquée à l'échantillon.
 export default function PluginsPage() {
   const scope = useScope();
+  // Suspense : l'onglet et le filtre de risque sont lus dans l'URL (useSearchParams).
   return (
-    <RecapView
-      key={scope}
-      scope={scope}
-      title="Plugins"
-      subtitle={
-        scope === "test"
-          ? "Mises à jour, thèmes, licences et gestion des plugins sur les sites de l'échantillon."
-          : "Mises à jour, thèmes, licences et gestion des plugins sur le parc."
-      }
-    />
+    <Suspense fallback={null}>
+      <PluginsView key={scope} scope={scope} />
+    </Suspense>
   );
 }

@@ -101,19 +101,26 @@ const isCritical = (plugin: InstalledPlugin) => CRITICAL_PLUGINS.includes(plugin
 
 const plural = (n: number, word: string) => `${n} ${word}${n > 1 ? "s" : ""}`;
 
+/**
+ * Installer, activer / désactiver ou supprimer un plugin. Le mode est choisi par les onglets de la
+ * page (le parent remonte le composant à chaque changement : la sélection repart de zéro).
+ */
 export function ManagePluginTab({
   scope,
   reloadKey,
   onChanged,
-  initialMode = "state",
+  mode: chosenMode,
   onModeChange,
+  onBusyChange,
 }: {
   scope: Scope;
   reloadKey: number;
   onChanged: () => void;
-  initialMode?: Mode;
-  /** Prévenu à chaque changement de mode (le parent l'inscrit dans l'URL). */
-  onModeChange?: (mode: Mode) => void;
+  mode: Mode;
+  /** Demande de changement de mode : un job repris ailleurs (installation, activation…) s'affiche dans son mode. */
+  onModeChange: (mode: Mode) => void;
+  /** Prévenu quand un job démarre ou se termine : le parent bloque alors ses onglets. */
+  onBusyChange?: (busy: boolean) => void;
 }) {
   // Liste à part du récap (volumineuse) : chargée à l'ouverture de l'onglet et après chaque rechargement.
   const [plugins, setPlugins] = useState<InstalledPlugin[]>([]);
@@ -128,8 +135,7 @@ export function ManagePluginTab({
       .catch(() => setLoadError("Impossible de charger la liste des plugins."));
   }, [scope, reloadKey]);
 
-  const [chosenMode, setChosenMode] = useState<Mode>(initialMode);
-  // Installation en cours dans le mode Installer : la barre de modes est bloquée, comme pendant un job ici.
+  // Installation en cours dans le mode Installer : les onglets sont bloqués, comme pendant un job ici.
   const [installRunning, setInstallRunning] = useState(false);
   const [query, setQuery] = useState("");
   const [expanded, setExpanded] = useState<string | null>(null);
@@ -148,15 +154,21 @@ export function ManagePluginTab({
   // (repris à l'ouverture de l'onglet, par exemple), on n'affiche pas l'écran d'installation.
   const mode: Mode = running && chosenMode === "install" ? "state" : chosenMode;
 
-  // Changer de mode change les sites concernés : on repart d'une sélection vide.
-  const chooseMode = (next: Mode) => {
-    setChosenMode(next);
-    setSelected({});
-    onModeChange?.(next);
-  };
+  // Job d'activation, de désactivation ou de suppression repris pendant que l'onglet Installer est ouvert :
+  // l'onglet suit le contenu affiché.
+  useEffect(() => {
+    if (mode !== chosenMode) onModeChange(mode);
+  }, [mode, chosenMode, onModeChange]);
+
+  const busy = running || installRunning;
+  useEffect(() => {
+    onBusyChange?.(busy);
+  }, [busy, onBusyChange]);
 
   // Installation lancée avant un changement de page : on rouvre le mode Installer, qui en reprend le suivi.
-  useResumeJob(["install"], () => chooseMode("install"));
+  useResumeJob(["install"], () => {
+    if (chosenMode !== "install") onModeChange("install");
+  });
 
   /** Sites cochables : tous pour la suppression, ceux dont l'état est connu pour activer/désactiver. */
   const selectable = (site: Site) => mode === "delete" || toggleFor(site) !== null;
@@ -246,32 +258,11 @@ export function ManagePluginTab({
     }
   };
 
-  const modeBar = (
-    <div className="flex flex-wrap gap-2 mb-3">
-      {(Object.keys(MODES) as Mode[]).map((m) => (
-        <button
-          key={m}
-          onClick={() => chooseMode(m)}
-          disabled={running || installRunning}
-          className="px-3 py-1 rounded-full text-xs font-semibold cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-          style={
-            mode === m
-              ? { background: MODES[m].color, color: "var(--color-white)" }
-              : { background: "rgba(23,25,28,0.06)", color: "var(--color-ink)" }
-          }
-        >
-          {MODES[m].tab}
-        </button>
-      ))}
-    </div>
-  );
-
   // Installer : écran propre (choix du zip, puis des sites), sous la même barre de modes.
   if (mode === "install") {
     return (
       <div className="space-y-6">
-        <Card title="Gérer un plugin">
-          {modeBar}
+        <Card title="Installer ou mettre à jour un plugin">
           <p className="text-xs" style={mutedText}>
             {MODES.install.help}
           </p>
@@ -282,8 +273,7 @@ export function ManagePluginTab({
   }
 
   return (
-    <Card title="Gérer un plugin — plugins installés, par nombre de sites">
-      {modeBar}
+    <Card title="Plugins installés, par nombre de sites">
       <p className="text-xs mb-3" style={mutedText}>
         {MODES[mode].help} L&apos;agent WeRocket n&apos;apparaît jamais dans cette liste. L&apos;état actif ou inactif
         n&apos;est connu que pour les sites lus par l&apos;agent : les autres ne peuvent être ni activés ni désactivés.
@@ -295,8 +285,8 @@ export function ManagePluginTab({
         </p>
       ) : plugins.length === 0 ? (
         <p className="text-sm" style={{ color: WARNING }}>
-          Aucun plugin connu : la liste est enregistrée à chaque audit (méthode Agent). Clique sur « Actualiser (hors IA) »,
-          au-dessus des onglets, pour la remplir sans audit complet.
+          Aucun plugin connu : la liste est enregistrée à chaque audit (méthode Agent). Clique sur « Relire les versions »
+          dans le tableau de bord pour la remplir sans audit complet.
         </p>
       ) : (
         <>

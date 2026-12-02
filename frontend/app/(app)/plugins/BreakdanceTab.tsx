@@ -7,7 +7,7 @@ import {
   ZipPicker,
   type BreakdanceInstall,
 } from "./BreakdanceInstall";
-import { mutedText, type BreakdanceLicenseSite } from "./recapData";
+import { mutedText, type BreakdanceLicenseSite } from "@/lib/recap";
 
 /** Licences Breakdance à vérifier ou inactives : réinstallation du zip et application de la clé. */
 export function BreakdanceTab({ sites, bd }: { sites: BreakdanceLicenseSite[]; bd: BreakdanceInstall }) {

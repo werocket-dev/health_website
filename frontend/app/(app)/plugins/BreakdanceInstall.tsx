@@ -3,7 +3,7 @@
 import axios from "axios";
 import { useEffect, useState } from "react";
 import { errorDetail, useSiteJob } from "@/lib/jobs";
-import { API_URL, mutedText } from "./recapData";
+import { API_URL, mutedText } from "@/lib/recap";
 
 export type BreakdanceZip = {
   filename: string;

@@ -4,7 +4,7 @@ import axios from "axios";
 import { useMemo, useState } from "react";
 import { Card } from "@/components/ui/Card";
 import { BREAKDANCE_STATUS_LABEL, breakdanceJobColor, type BreakdanceInstall } from "./BreakdanceInstall";
-import { API_URL, mutedText, toggleAllIn, toggleIn, type PluginFrequency } from "./recapData";
+import { API_URL, mutedText, toggleAllIn, toggleIn, type PluginFrequency } from "@/lib/recap";
 
 const MAX_CONSECUTIVE_FAILURES = 5;
 
@@ -34,8 +34,43 @@ function riskColor(risk: string): { bg: string; color: string } {
 
 type UpdateState = "loading" | "success" | "error";
 
+/** Filtres de risque proposés au-dessus de la liste (« tous » : pas de filtre). */
+export const RISK_FILTERS = ["tous", "CRITIQUE", "ÉLEVÉ", "MOYEN", "FAIBLE"] as const;
+export type RiskFilter = (typeof RISK_FILTERS)[number];
+
+/** Ne garde, pour chaque plugin, que les sites au risque demandé ; les plugins sans site disparaissent. */
+function byRisk(plugins: PluginFrequency[], risk: RiskFilter): PluginFrequency[] {
+  if (risk === "tous") return plugins;
+  return plugins.flatMap((p) => {
+    const sites = p.sites.filter((s) => s.risk === risk);
+    return sites.length ? [{ ...p, sites, sites_count: sites.length, risk_counts: { [risk]: sites.length } }] : [];
+  });
+}
+
 /** Plugins à mettre à jour, par fréquence : mise à jour site par site via l'agent. */
-export function UpdatePluginsTab({ plugins, bd }: { plugins: PluginFrequency[]; bd: BreakdanceInstall }) {
+export function UpdatePluginsTab({
+  plugins: allPlugins,
+  bd,
+  risk,
+  onRiskChange,
+}: {
+  plugins: PluginFrequency[];
+  bd: BreakdanceInstall;
+  risk: RiskFilter;
+  onRiskChange: (risk: RiskFilter) => void;
+}) {
+  const plugins = useMemo(() => byRisk(allPlugins, risk), [allPlugins, risk]);
+  // Nombre de mises à jour (plugin × site) par niveau de risque, pour les pastilles.
+  const riskCounts = useMemo(() => {
+    const counts: Record<string, number> = { tous: 0 };
+    for (const p of allPlugins) {
+      for (const s of p.sites) {
+        counts.tous += 1;
+        counts[s.risk] = (counts[s.risk] ?? 0) + 1;
+      }
+    }
+    return counts;
+  }, [allPlugins]);
   const [query, setQuery] = useState("");
   const [expanded, setExpanded] = useState<string | null>(null);
   // Sites cochés, par plugin.
@@ -47,7 +82,8 @@ export function UpdatePluginsTab({ plugins, bd }: { plugins: PluginFrequency[]; 
   // (par nom de plugin, ou par site — alors seuls les sites correspondants sont listés).
   const view = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return plugins.slice(0, 15);
+    // Sans recherche ni filtre : les 15 plus fréquents ; avec un filtre de risque, tous ceux qui restent.
+    if (!q) return risk === "tous" ? plugins.slice(0, 15) : plugins;
     return plugins.flatMap((p) => {
       const nameMatch = p.plugin_name.toLowerCase().includes(q) || p.plugin_slug.toLowerCase().includes(q);
       const sites = nameMatch
@@ -59,7 +95,7 @@ export function UpdatePluginsTab({ plugins, bd }: { plugins: PluginFrequency[]; 
         : sites.reduce<Record<string, number>>((acc, s) => ({ ...acc, [s.risk]: (acc[s.risk] ?? 0) + 1 }), {});
       return [{ ...p, sites, sites_count: sites.length, risk_counts }];
     });
-  }, [plugins, query]);
+  }, [plugins, query, risk]);
 
   const handleBulkUpdate = async (pluginSlug: string) => {
     const urls = Array.from(selected[pluginSlug] ?? []);
@@ -95,6 +131,31 @@ export function UpdatePluginsTab({ plugins, bd }: { plugins: PluginFrequency[]; 
 
   return (
     <Card title="Plugins nécessitant une mise à jour, par fréquence">
+      <div className="flex flex-wrap gap-2 mb-4">
+        {RISK_FILTERS.map((r) => {
+          const active = r === risk;
+          const { color } = riskColor(r);
+          const count = riskCounts[r] ?? 0;
+          return (
+            <button
+              key={r}
+              onClick={() => onRiskChange(r)}
+              className="flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium cursor-pointer border transition-colors"
+              style={
+                active
+                  ? { background: "var(--color-ink)", color: "#FFFFFF", borderColor: "transparent" }
+                  : { background: "#FFFFFF", color: count ? "var(--color-ink)" : "#9AA0A6", borderColor: "rgba(23,25,28,0.1)" }
+              }
+            >
+              {r !== "tous" && <span className="w-1.5 h-1.5 rounded-full" style={{ background: color }} />}
+              {r === "tous" ? "Tous" : RISK_LABELS[r]}
+              <span className="tabular-nums" style={{ opacity: 0.6 }}>
+                {count}
+              </span>
+            </button>
+          );
+        })}
+      </div>
       {(bdRunning || bd.job.error || bdEntries.length > 0) && (
         <div className="mb-4 rounded-lg p-3 space-y-1" style={{ background: "rgba(23,25,28,0.03)" }}>
           <p className="text-xs font-medium" style={{ color: "var(--color-ink)" }}>
@@ -133,7 +194,11 @@ export function UpdatePluginsTab({ plugins, bd }: { plugins: PluginFrequency[]; 
       />
       {view.length === 0 && (
         <p className="text-sm" style={mutedText}>
-          {query.trim() ? "Aucun plugin ni site ne correspond à cette recherche." : "Aucun plugin à mettre à jour."}
+          {query.trim()
+            ? "Aucun plugin ni site ne correspond à cette recherche."
+            : risk !== "tous"
+              ? "Aucune mise à jour à ce niveau de risque."
+              : "Aucun plugin à mettre à jour."}
         </p>
       )}
       <div className="space-y-1.5">

@@ -8,7 +8,7 @@ import { errorDetail, useSiteJob, type Scope } from "@/lib/jobs";
 import { formatAgo, formatDateTime, parseUtc } from "@/lib/format";
 import { useOperations, type Operation, type OperationsState } from "@/lib/operations";
 import { compareVersions, isWordPressOutdated, useLatestWordPress } from "@/lib/wordpress";
-import { API_URL, type RecapData } from "../../recap/recapData";
+import { API_URL, useRecap, type RecapData } from "@/lib/recap";
 import { TestControls } from "../../test/TestControls";
 
 const INK = "var(--color-ink)";
@@ -48,36 +48,6 @@ function Card({ children, className = "" }: { children: ReactNode; className?: s
       {children}
     </section>
   );
-}
-
-/** Récap du périmètre, rechargé à la demande. Les données précédentes restent affichées pendant le rechargement. */
-function useRecap(scope: Scope, reloadKey: number) {
-  const requestKey = `${scope}:${reloadKey}`;
-  const [loaded, setLoaded] = useState<{ key: string; data: RecapData | null; error: string | null }>({
-    key: "",
-    data: null,
-    error: null,
-  });
-  useEffect(() => {
-    let cancelled = false;
-    axios
-      .get<RecapData>(`${API_URL}/recap`, { params: { scope } })
-      .then(({ data }) => {
-        if (!cancelled) setLoaded({ key: requestKey, data, error: null });
-      })
-      .catch(() => {
-        if (cancelled) return;
-        setLoaded((prev) => ({
-          key: requestKey,
-          data: prev.data,
-          error: "Impossible de charger le tableau de bord (souvent un souci réseau passager — réessaie dans quelques secondes).",
-        }));
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [requestKey, scope]);
-  return { data: loaded.data, loading: loaded.key !== requestKey, error: loaded.error };
 }
 
 /** Audit complet du parc (captures + IA + versions) : lancement et suivi de /progress, repris s'il tourne déjà. */
@@ -330,7 +300,7 @@ function buildToDos(data: RecapData, latestWp: string | null): ToDo[] {
       detail: `${someNames(critical.map((c) => c.plugin))} sur ${plural(new Set(critical.map((c) => c.url)).size, "site", "sites")}`,
       where: "Plugins › Mises à jour",
       action: "Mettre à jour",
-      href: "/plugins#plugins",
+      href: "/plugins?risque=critique",
     });
   }
 
@@ -355,7 +325,7 @@ function buildToDos(data: RecapData, latestWp: string | null): ToDo[] {
       detail: someNames(licenses.map((s) => s.client)),
       where: "Plugins › Licences Breakdance",
       action: "Vérifier",
-      href: "/plugins#breakdance",
+      href: "/plugins?onglet=licences",
     });
   }
 
@@ -392,7 +362,7 @@ function buildToDos(data: RecapData, latestWp: string | null): ToDo[] {
       detail: critical.length ? "Risque faible ou moyen" : someNames(data.plugin_frequency.map((p) => p.plugin_name)),
       where: "Plugins › Mises à jour",
       action: "Voir",
-      href: "/plugins#plugins",
+      href: "/plugins",
     });
   }
 
@@ -406,9 +376,9 @@ function buildToDos(data: RecapData, latestWp: string | null): ToDo[] {
         themes.length === 1
           ? `${themes[0].client} · ${themes[0].themes_count} thèmes installés, ${removable} supprimable${removable > 1 ? "s" : ""}`
           : `${removable} thèmes supprimables`,
-      where: "Plugins › Thèmes",
+      where: themes.length === 1 ? "Fiche du site" : "Sites, filtré",
       action: "Nettoyer",
-      href: "/plugins#themes",
+      href: sitesLink("trop-de-themes", themes.length === 1 ? themes[0].url : undefined),
     });
   }
 

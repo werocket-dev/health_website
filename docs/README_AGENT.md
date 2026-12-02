@@ -84,12 +84,12 @@ Le plus simple est de lancer un audit sur un site depuis l'interface : la métho
 
 - **Audit** : depuis l'interface (`POST /api/scan`), tous les sites actifs de PocketBase ou une seule URL. Un seul audit à la fois.
 - **Résultats** : `backend/data/results.json` (écriture atomique et verrouillée), relu par le récap.
-- **Mises à jour à distance** : onglet Récap (plugins, cœur, thèmes). Après chaque action, le site est relu et son entrée de `results.json` rafraîchie.
+- **Mises à jour à distance** : rubrique Plugins › Mises à jour (en masse, filtrable par risque) et fiche d'un site dans la page Sites (plugins, cœur WordPress, suppression de thèmes). Après chaque action, le site est relu et son entrée de `results.json` rafraîchie.
 - **Breakdance** : upload d'un zip dans le récap, puis « Installer + activer » (`POST /api/breakdance/install-and-activate`). L'agent télécharge le zip sur `PUBLIC_BACKEND_URL/dl/breakdance/{token}` (lien signé, 10 minutes) et vérifie son sha256.
 
-- **Ajouter un plugin quelconque** : onglet « Gérer un plugin » du récap, mode « Installer / mettre à jour » (l'ancien lien `#ajout` y mène). Upload d'un zip (un seul dossier racine, en-tête « Plugin Name »), choix des sites, installation en arrière-plan (2 sites en parallèle, arrêt si le serveur bloque). Un plugin déjà présent est remplacé en gardant son état actif ou inactif ; un nouveau plugin est activé. Exige `PUBLIC_BACKEND_URL` en `https://` (voir `.env.example`). Les zips sont stockés dans `data/plugins/<slug>/`.
+- **Ajouter un plugin quelconque** : rubrique Plugins › Installer (`/plugins?onglet=installer` ; les anciens liens `#ajout` y mènent). Upload d'un zip (un seul dossier racine, en-tête « Plugin Name »), choix des sites, installation en arrière-plan (2 sites en parallèle, arrêt si le serveur bloque). Un plugin déjà présent est remplacé en gardant son état actif ou inactif ; un nouveau plugin est activé. Exige `PUBLIC_BACKEND_URL` en `https://` (voir `.env.example`). Les zips sont stockés dans `data/plugins/<slug>/`.
 
-- **Gérer un plugin** : onglet « Gérer un plugin » du récap. Trois modes : Installer / mettre à jour (ci-dessus), Activer / Désactiver, Supprimer. En mode Activer / Désactiver, chaque site propose l'action inverse de son état ; les sites lus sans l'agent (état inconnu) ne peuvent être ni activés ni désactivés. Job en arrière-plan (`POST /api/plugins/activate`, `/deactivate`, `/delete`), puis relecture du site. La suppression demande de retaper « supprimer ».
+- **Gérer un plugin** : rubrique Plugins, onglets Installer (ci-dessus), Activer / Désactiver, Supprimer. En mode Activer / Désactiver, chaque site propose l'action inverse de son état ; les sites lus sans l'agent (état inconnu) ne peuvent être ni activés ni désactivés. Job en arrière-plan (`POST /api/plugins/activate`, `/deactivate`, `/delete`), puis relecture du site. La suppression demande de retaper « supprimer ».
 
 Le backend n'accepte d'envoyer des ordres qu'à des **sites publics déjà audités** (`results.json`) : les URLs vers `localhost`, des IP privées ou un hôte inconnu sont refusées.
 
