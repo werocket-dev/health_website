@@ -5,7 +5,6 @@ import { useEffect, useState, type ReactNode } from "react";
 import { PageHeader } from "@/components/layout/PageHeader";
 import { LogoutButton } from "@/components/layout/LogoutButton";
 import { errorDetail, pollJob, useJobSignal, useResumeJob, type Scope } from "@/lib/jobs";
-import { AddPluginTab } from "./AddPluginTab";
 import { BreakdanceLicenseModal, useBreakdanceInstall } from "./BreakdanceInstall";
 import { BreakdanceTab } from "./BreakdanceTab";
 import { ManagePluginTab } from "./ManagePluginTab";
@@ -23,8 +22,8 @@ function formatLastAudit(finishedAt: string | null): string {
   return date.toLocaleString("fr-FR", { dateStyle: "long", timeStyle: "short" });
 }
 
-type RecapTab = "problemes" | "plugins" | "themes" | "breakdance" | "ajout" | "gestion";
-const RECAP_TABS: RecapTab[] = ["problemes", "plugins", "themes", "breakdance", "ajout", "gestion"];
+type RecapTab = "problemes" | "plugins" | "themes" | "breakdance" | "gestion";
+const RECAP_TABS: RecapTab[] = ["problemes", "plugins", "themes", "breakdance", "gestion"];
 
 function StatTile({
   label,
@@ -92,16 +91,20 @@ export function RecapView({
   const error = loading ? null : loaded.error;
   const [tab, setTab] = useState<RecapTab>("problemes");
   const [problemTab, setProblemTab] = useState<ProblemTab>("erreur");
+  // « Ajouter un plugin » est devenu le mode Installer de « Gérer un plugin » : #ajout y mène toujours.
+  const [manageMode, setManageMode] = useState<"install" | undefined>(undefined);
   const reload = () => setRetryCount((n) => n + 1);
 
   // L'onglet est dans l'URL (#plugins…) : un lien ou un rechargement retombe sur le bon onglet.
   useEffect(() => {
     const raw = window.location.hash.slice(1);
-    // Ancien nom de l'onglet « Gérer un plugin » : les favoris #suppression y mènent toujours.
-    const hash = (raw === "suppression" ? "gestion" : raw) as RecapTab;
+    // Anciens onglets : #suppression et #ajout mènent à « Gérer un plugin » (#ajout en mode Installer).
+    const hash = (raw === "suppression" || raw === "ajout" ? "gestion" : raw) as RecapTab;
     // Lu après le montage (pas dans useState) : le rendu serveur n'a pas d'URL avec #.
-    // eslint-disable-next-line react-hooks/set-state-in-effect
+    /* eslint-disable react-hooks/set-state-in-effect */
+    if (raw === "ajout") setManageMode("install");
     if (RECAP_TABS.includes(hash)) setTab(hash);
+    /* eslint-enable react-hooks/set-state-in-effect */
   }, []);
 
   const goTab = (next: RecapTab, sub?: ProblemTab) => {
@@ -254,7 +257,6 @@ export function RecapView({
                   ["plugins", "Mettre à jour", data.plugin_frequency.length],
                   ["themes", "Thèmes", data.sites_trop_de_themes.length],
                   ["breakdance", "Licences Breakdance", data.breakdance_licenses_a_verifier.length],
-                  ["ajout", "Ajouter un plugin", null],
                   ["gestion", "Gérer un plugin", null],
                 ] as [RecapTab, string, number | null][]).map(([id, label, count]) => (
                   <button
@@ -297,8 +299,8 @@ export function RecapView({
               </div>
 
               {/* Onglets légers gardés montés (masqués) : une mise à jour en cours, les sélections et les
-                  résultats ✓/✗ survivent à un changement d'onglet. Ajouter et Gérer chargent leurs
-                  propres listes : montés seulement quand ils sont ouverts. */}
+                  résultats ✓/✗ survivent à un changement d'onglet. « Gérer un plugin » charge ses
+                  propres listes : monté seulement quand il est ouvert. */}
               <div hidden={tab !== "problemes"} className="space-y-6">
                 <ProblemsTab data={data} problemTab={problemTab} onProblemTab={setProblemTab} />
               </div>
@@ -312,9 +314,9 @@ export function RecapView({
                 <BreakdanceTab sites={data.breakdance_licenses_a_verifier} bd={bd} />
               </div>
 
-              {tab === "ajout" && <AddPluginTab scope={scope} onInstalled={reload} />}
-
-              {tab === "gestion" && <ManagePluginTab scope={scope} reloadKey={retryCount} onChanged={reload} />}
+              {tab === "gestion" && (
+                <ManagePluginTab scope={scope} reloadKey={retryCount} onChanged={reload} initialMode={manageMode} />
+              )}
             </>
           )}
         </div>

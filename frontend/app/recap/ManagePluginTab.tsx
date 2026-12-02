@@ -5,6 +5,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Card } from "@/components/ui/Card";
 import { JobResults } from "@/components/ui/JobResults";
 import { useSiteJob, type Scope } from "@/lib/jobs";
+import { AddPluginTab } from "./AddPluginTab";
 
 const API_URL = "/api/backend";
 
@@ -25,8 +26,8 @@ type SiteJob = {
 
 type Action = "activate" | "deactivate" | "delete";
 
-/** Deux modes : basculer l'état (activer ou désactiver selon le site), ou supprimer. */
-type Mode = "state" | "delete";
+/** Trois modes : installer depuis un zip, basculer l'état (activer ou désactiver selon le site), ou supprimer. */
+export type Mode = "install" | "state" | "delete";
 
 const DANGER = "#dc2626";
 const WARNING = "#b45309";
@@ -71,6 +72,11 @@ const ACTIONS: Record<
 };
 
 const MODES: Record<Mode, { tab: string; color: string; help: string }> = {
+  install: {
+    tab: "Installer / mettre à jour",
+    color: "#087A61",
+    help: "Installe un plugin depuis un zip sur les sites choisis. S'il est déjà présent, il est remplacé et garde son état actif ou inactif.",
+  },
   state: {
     tab: "Activer / Désactiver",
     color: "var(--color-ink)",
@@ -99,10 +105,12 @@ export function ManagePluginTab({
   scope,
   reloadKey,
   onChanged,
+  initialMode = "state",
 }: {
   scope: Scope;
   reloadKey: number;
   onChanged: () => void;
+  initialMode?: Mode;
 }) {
   // Liste à part du récap (volumineuse) : chargée à l'ouverture de l'onglet et après chaque rechargement.
   const [plugins, setPlugins] = useState<InstalledPlugin[]>([]);
@@ -117,7 +125,7 @@ export function ManagePluginTab({
       .catch(() => setLoadError("Impossible de charger la liste des plugins."));
   }, [scope, reloadKey]);
 
-  const [mode, setMode] = useState<Mode>("state");
+  const [mode, setMode] = useState<Mode>(initialMode);
   const [query, setQuery] = useState("");
   const [expanded, setExpanded] = useState<string | null>(null);
   const [selected, setSelected] = useState<Record<string, Set<string>>>({});
@@ -226,25 +234,44 @@ export function ManagePluginTab({
     }
   };
 
+  const modeBar = (
+    <div className="flex flex-wrap gap-2 mb-3">
+      {(Object.keys(MODES) as Mode[]).map((m) => (
+        <button
+          key={m}
+          onClick={() => chooseMode(m)}
+          disabled={running}
+          className="px-3 py-1 rounded-full text-xs font-semibold cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+          style={
+            mode === m
+              ? { background: MODES[m].color, color: "var(--color-white)" }
+              : { background: "rgba(23,25,28,0.06)", color: "var(--color-ink)" }
+          }
+        >
+          {MODES[m].tab}
+        </button>
+      ))}
+    </div>
+  );
+
+  // Installer : écran propre (choix du zip, puis des sites), sous la même barre de modes.
+  if (mode === "install") {
+    return (
+      <div className="space-y-6">
+        <Card title="Gérer un plugin">
+          {modeBar}
+          <p className="text-xs" style={mutedText}>
+            {MODES.install.help}
+          </p>
+        </Card>
+        <AddPluginTab scope={scope} onInstalled={onChanged} />
+      </div>
+    );
+  }
+
   return (
     <Card title="Gérer un plugin — plugins installés, par nombre de sites">
-      <div className="flex flex-wrap gap-2 mb-3">
-        {(Object.keys(MODES) as Mode[]).map((m) => (
-          <button
-            key={m}
-            onClick={() => chooseMode(m)}
-            disabled={running}
-            className="px-3 py-1 rounded-full text-xs font-semibold cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-            style={
-              mode === m
-                ? { background: MODES[m].color, color: "var(--color-white)" }
-                : { background: "rgba(23,25,28,0.06)", color: "var(--color-ink)" }
-            }
-          >
-            {MODES[m].tab}
-          </button>
-        ))}
-      </div>
+      {modeBar}
       <p className="text-xs mb-3" style={mutedText}>
         {MODES[mode].help} L&apos;agent WeRocket n&apos;apparaît jamais dans cette liste. L&apos;état actif ou inactif
         n&apos;est connu que pour les sites lus par l&apos;agent : les autres ne peuvent être ni activés ni désactivés.
