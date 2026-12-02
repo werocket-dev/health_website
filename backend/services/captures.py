@@ -1,7 +1,7 @@
 """Captures d'écran de l'audit (accueil, contact, mobile) : où elles sont rangées et comment les retrouver.
 
-Elles vont dans data/screenshots, le dossier monté en volume Docker, pour survivre aux
-redéploiements. Les captures faites avant ce changement restent lisibles dans l'ancien dossier.
+Elles vont dans screenshots_audit/, monté en volume Dokploy (/app/screenshots_audit, voir le
+Dockerfile) pour survivre aux redéploiements. Chaque audit écrase les captures précédentes du site.
 """
 
 import os
@@ -10,8 +10,9 @@ from typing import Optional
 
 from .config import DATA_DIR, _BACKEND_DIR
 
-SCREENSHOT_DIR = os.path.join(DATA_DIR, "screenshots")
-LEGACY_SCREENSHOT_DIR = os.path.join(_BACKEND_DIR, "screenshots_audit")
+SCREENSHOT_DIR = os.path.join(_BACKEND_DIR, "screenshots_audit")
+# Emplacement essayé un temps sur la branche dashboard : encore lu si une capture y a été écrite.
+LEGACY_SCREENSHOT_DIR = os.path.join(DATA_DIR, "screenshots")
 
 CAPTURES = ("accueil", "contact", "mobile")
 _SUFFIX = {"accueil": "", "contact": "_contact", "mobile": "_mobile"}

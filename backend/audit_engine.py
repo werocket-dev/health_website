@@ -40,8 +40,8 @@ from services.plugin_updates import check_updates_api, build_plugins_payload
 # --- INITIALISATION ---
 load_dotenv()
 
-# Dossier pour les preuves visuelles : dans data/ (volume Docker), pour que la fiche d'un site
-# puisse encore les montrer après un redéploiement.
+# Dossier pour les preuves visuelles (volume Dokploy /app/screenshots_audit) : la fiche d'un site
+# les affiche dans la page Sites.
 from services.captures import SCREENSHOT_DIR
 os.makedirs(SCREENSHOT_DIR, exist_ok=True)
 

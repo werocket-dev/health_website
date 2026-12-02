@@ -25,8 +25,9 @@ COPY services/ ./services/
 #
 # Volumes Dokploy à configurer sur ce service (sans quoi tout redéploiement
 # recrée le conteneur depuis l'image et efface ces données) :
-#   /app/data               → results.json + last_audit.json
-#   /app/screenshots_audit  → captures d'écran des audits
+#   /app/data               → results.json, last_audit.json, journal des opérations,
+#                             verdicts IA et captures étiquetées (data/ia_labels)
+#   /app/screenshots_audit  → captures d'écran des audits (affichées dans la fiche d'un site)
 
 EXPOSE 8000
 
