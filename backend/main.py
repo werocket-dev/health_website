@@ -498,17 +498,23 @@ async def get_results(
     search: str = "",
     ia_status: str = "",
     maj: str = "",
+    scope: str = "parc",
 ):
     print(
         f"[audit] /api/results from {request.client.host} origin={request.headers.get('origin')} "
-        f"page={page} search={search!r} ia_status={ia_status!r} maj={maj!r}"
+        f"scope={scope} page={page} search={search!r} ia_status={ia_status!r} maj={maj!r}"
     )
+    results_file = _results_files(scope)[0]
 
-    # Priorité : fichier JSON local (indépendant de la DB)
-    if os.path.exists(RESULTS_FILE):
+    # Priorité : fichier JSON local (indépendant de la DB). Le scope test n'a que son fichier :
+    # jamais de repli sur PocketBase (qui montrerait le parc).
+    if scope == "test" or os.path.exists(results_file):
         try:
-            with open(RESULTS_FILE, "r", encoding="utf-8") as f:
-                data = json.load(f)
+            if scope == "test":
+                data = _read_entries(results_file)
+            else:
+                with open(results_file, "r", encoding="utf-8") as f:
+                    data = json.load(f)
             # Garde-fou : PHP sérialise un tableau associatif vide en JSON
             # `[]`, ce que Pydantic (Optional[dict]) rejette.
             for entry in data:
@@ -539,7 +545,9 @@ async def get_results(
                 items=items, total=total, page=page, per_page=per_page, total_pages=total_pages
             )
         except Exception as e:
-            print(f"⚠️  Erreur lecture results.json: {e}")
+            print(f"⚠️  Erreur lecture {os.path.basename(results_file)}: {e}")
+            if scope == "test":
+                return PaginatedResults(items=[], total=0, page=page, per_page=per_page, total_pages=1)
 
     # Fallback : PocketBase (pagination + filtres natifs, chaque projet porte
     # déjà son dernier état — pas besoin de dédoublonnage)
@@ -1167,16 +1175,20 @@ async def get_progress():
     return {k: v for k, v in _audit_progress.items() if not k.startswith("_")}
 
 @app.get("/api/stats", dependencies=[Depends(require_api_key)])
-async def get_stats():
+async def get_stats(scope: str = "parc"):
     """
     Statistiques pour les pastilles de filtres IA/MAJ du dashboard — calculées
     depuis results.json (comme /api/results et /api/recap), pour rester
     cohérentes avec le dernier audit affiché plutôt qu'avec tout l'historique
-    PocketBase. Fallback PocketBase uniquement si aucun audit n'a encore été lancé.
+    PocketBase. Fallback PocketBase uniquement si aucun audit n'a encore été lancé
+    (jamais pour scope=test : l'échantillon vide donne des compteurs à zéro).
     """
-    if os.path.exists(RESULTS_FILE):
+    results_file = _results_files(scope)[0]
+    if scope == "test":
+        return _compute_stats_from_results(_read_entries(results_file))
+    if os.path.exists(results_file):
         try:
-            with open(RESULTS_FILE, "r", encoding="utf-8") as f:
+            with open(results_file, "r", encoding="utf-8") as f:
                 data = json.load(f)
             return _compute_stats_from_results(data)
         except Exception as e:

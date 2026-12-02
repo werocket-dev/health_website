@@ -2,8 +2,7 @@
 
 import axios from "axios";
 import { useEffect, useState, type ReactNode } from "react";
-import { PageHeader } from "@/components/layout/PageHeader";
-import { LogoutButton } from "@/components/layout/LogoutButton";
+import { PageHeading } from "@/components/layout/AppShell";
 import { errorDetail, pollJob, useJobSignal, useResumeJob, type Scope } from "@/lib/jobs";
 import { BreakdanceLicenseModal, useBreakdanceInstall } from "./BreakdanceInstall";
 import { BreakdanceTab } from "./BreakdanceTab";
@@ -191,24 +190,13 @@ export function RecapView({
   }, [requestKey, scope]);
 
   return (
-    <div className="flex flex-col h-screen">
-      <PageHeader
-        title={scope === "test" ? "Test — audits courts" : "Récap du parc"}
-        nav={[
-          { label: "Résultats", href: "/" },
-          { label: "Récap", href: "/recap" },
-          { label: "Test", href: "/test" },
-        ]}
-        actions={<LogoutButton />}
-      />
-
-      <div
-        className="flex-1 p-8 overflow-y-auto"
-        style={{
-          background: "linear-gradient(130deg, var(--color-chalk), #ffffff 45%, var(--color-mist))",
-        }}
-      >
+    <div>
+      <div className="p-8">
         <div className="max-w-7xl mx-auto space-y-6">
+          <PageHeading
+            title="Tableau de bord"
+            subtitle={scope === "test" ? "Échantillon de test : audits courts et mêmes actions que sur le parc." : "Ce qu'il reste à traiter sur le parc."}
+          />
           {topSlot}
           {loading && <p style={{ color: "rgba(23,25,28,0.5)" }}>Chargement...</p>}
           {error && (

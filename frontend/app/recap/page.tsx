@@ -1,5 +1,6 @@
-import { RecapView } from "./RecapView";
+import { redirect } from "next/navigation";
 
+// Ancienne adresse du récap : il est devenu le tableau de bord.
 export default function RecapPage() {
-  return <RecapView scope="parc" />;
+  redirect("/");
 }

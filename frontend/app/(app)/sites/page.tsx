@@ -2,8 +2,7 @@
 
 import axios from "axios";
 import { useEffect, useState } from "react";
-import { PageHeader } from "@/components/layout/PageHeader";
-import { LogoutButton } from "@/components/layout/LogoutButton";
+import { useScope } from "@/lib/scope";
 
 const API_URL = "/api/backend";
 
@@ -102,7 +101,8 @@ function pluginBadgeColor(plugin: string): string {
 
 const PER_PAGE = 25;
 
-export default function SanteDesSitesPage() {
+export default function SitesPage() {
+  const scope = useScope();
   const [results, setResults] = useState<HealthResult[]>([]);
   const [resultsLoading, setResultsLoading] = useState(true);
   const [expandedRow, setExpandedRow] = useState<string | null>(null);
@@ -158,7 +158,7 @@ export default function SanteDesSitesPage() {
 
   const fetchStats = async () => {
     try {
-      const response = await axios.get(`${API_URL}/stats`);
+      const response = await axios.get(`${API_URL}/stats`, { params: { scope } });
       setStats(response.data);
     } catch (error) {
       console.error("[audit] Erreur fetch stats:", error);
@@ -169,6 +169,7 @@ export default function SanteDesSitesPage() {
     try {
       const response = await axios.get(`${API_URL}/results`, {
         params: {
+          scope,
           page,
           per_page: PER_PAGE,
           search,
@@ -209,14 +210,14 @@ export default function SanteDesSitesPage() {
     const interval = setInterval(fetchResults, 5000);
     return () => clearInterval(interval);
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [page, search, filterIA, filterMAJ]);
+  }, [scope, page, search, filterIA, filterMAJ]);
 
   useEffect(() => {
     fetchStats();
     const interval = setInterval(fetchStats, 5000);
     return () => clearInterval(interval);
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [scope]);
 
   // Polling progression audit
   useEffect(() => {
@@ -367,24 +368,8 @@ export default function SanteDesSitesPage() {
   }
 
   return (
-    <div className="flex flex-col h-screen">
-      <PageHeader
-        title="Sante des sites"
-        nav={[
-          { label: "Résultats", href: "/" },
-          { label: "Récap", href: "/recap" },
-          { label: "Test", href: "/test" },
-        ]}
-        actions={<LogoutButton />}
-      />
-
-      <div
-        className="flex-1 p-8"
-        style={{
-          background:
-            "linear-gradient(130deg, var(--color-chalk), #ffffff 45%, var(--color-mist))",
-        }}
-      >
+    <div>
+      <div className="p-8">
         <div className="max-w-7xl mx-auto space-y-6">
           <div
             className="rounded-2xl border shadow-sm p-6"
@@ -396,26 +381,16 @@ export default function SanteDesSitesPage() {
           >
             <div className="flex flex-wrap items-center justify-between gap-4">
               <div>
-                <p
-                  className="text-xs font-semibold tracking-[0.24em] uppercase"
-                  style={{ color: "rgba(23,25,28,0.45)" }}
-                >
-                  WeRocket Maintenance
-                </p>
-                <h2
-                  className="mt-2 text-2xl font-bold"
-                  style={{ color: "var(--color-ink)" }}
-                >
-                  Tableau de bord des audits WordPress
-                </h2>
-                <p
-                  className="mt-1 text-sm"
-                  style={{ color: "rgba(23,25,28,0.55)" }}
-                >
-                  Suivi IA, mises a jour et versions critiques en temps reel.
+                <h1 className="text-[26px] font-bold" style={{ color: "var(--color-ink)" }}>
+                  Sites
+                </h1>
+                <p className="mt-1 text-sm" style={{ color: "rgba(23,25,28,0.55)" }}>
+                  {scope === "test"
+                    ? "Sites de l'échantillon de test : score IA, mises à jour et versions."
+                    : "Tous les sites du parc : score IA, mises à jour et versions."}
                 </p>
               </div>
-              <div className="flex items-center gap-3">
+              {scope === "parc" && <div className="flex items-center gap-3">
                 <button
                   onClick={() => handleLaunchAudit()}
                   disabled={auditRunning}
@@ -427,7 +402,7 @@ export default function SanteDesSitesPage() {
                 >
                   {auditRunning ? "Audit en cours..." : "Lancer l'audit global"}
                 </button>
-              </div>
+              </div>}
             </div>
 
             {auditError && (

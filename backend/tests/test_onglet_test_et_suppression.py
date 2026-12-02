@@ -751,6 +751,43 @@ class ApiTests(TempFiles):
         self.assertEqual(self.get("/api/plugins/jobs/nimporte").status_code, 404)
 
 
+class ResultsScopeTests(TempFiles):
+    """La page Sites suit le sélecteur Parc / Test : /api/results et /api/stats lisent le bon fichier."""
+
+    def setUp(self):
+        super().setUp()
+        import main
+        from fastapi.testclient import TestClient
+        main._BACKEND_API_KEY = "test-key"
+        self.h = {"X-API-Key": "test-key"}
+        self.client = TestClient(main.app)
+        self.patch(main, "call_pb_worker", lambda *a, **k: (_ for _ in ()).throw(AssertionError("PocketBase appelé")))
+        self.patch(main, "RESULTS_FILE", self.parc)
+        self.patch(main, "scope_files", lambda scope: {
+            "parc": (self.parc, self.parc_last), "test": (self.test, self.test_last)}[scope] if scope in ("parc", "test")
+            else (_ for _ in ()).throw(ValueError(scope)))
+
+    def get(self, path, **params):
+        return self.client.get(path, params=params, headers=self.h)
+
+    def test_scope_test_lit_l_echantillon(self):
+        self.write(self.parc, [{"url": "https://a.fr", "client": "A", "ia_status": "OK"}])
+        self.write(self.test, [{"url": "https://b.fr", "client": "B", "ia_status": "ALERTE"}])
+        self.assertEqual([i["url"] for i in self.get("/api/results").json()["items"]], ["https://a.fr"])
+        self.assertEqual([i["url"] for i in self.get("/api/results", scope="test").json()["items"]], ["https://b.fr"])
+        self.assertEqual(self.get("/api/stats", scope="test").json()["ia_status"]["alerte"], 1)
+        self.assertEqual(self.get("/api/stats").json()["ia_status"]["ok"], 1)
+
+    def test_scope_test_vide_sans_repli_sur_pocketbase(self):
+        # call_pb_worker lève une erreur dans ApiTests : un repli ferait échouer le test.
+        self.assertEqual(self.get("/api/results", scope="test").json()["total"], 0)
+        self.assertEqual(self.get("/api/stats", scope="test").json()["total_sites"], 0)
+
+    def test_scope_invalide(self):
+        self.assertEqual(self.get("/api/results", scope="x").status_code, 400)
+        self.assertEqual(self.get("/api/stats", scope="x").status_code, 400)
+
+
 class SiteJobRunnerTests(TempFiles):
     """Le runner commun : succès, erreurs isolées par site, garde-fous, licence Breakdance."""
 
