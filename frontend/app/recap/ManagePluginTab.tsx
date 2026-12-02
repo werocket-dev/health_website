@@ -3,7 +3,8 @@
 import axios from "axios";
 import { useEffect, useMemo, useState } from "react";
 import { Card } from "@/components/ui/Card";
-import { errorDetail, pollJob, useJobSignal, useResumeJob, type Scope } from "@/lib/jobs";
+import { JobResults } from "@/components/ui/JobResults";
+import { useSiteJob, type Scope } from "@/lib/jobs";
 
 const API_URL = "/api/backend";
 
@@ -121,13 +122,15 @@ export function ManagePluginTab({
   const [expanded, setExpanded] = useState<string | null>(null);
   const [selected, setSelected] = useState<Record<string, Set<string>>>({});
 
-  const [running, setRunning] = useState(false);
-  const [launchError, setLaunchError] = useState<string | null>(null);
-  const [job, setJob] = useState<Record<string, SiteJob> | null>(null);
-  const [jobAction, setJobAction] = useState<Action>("deactivate");
+  // Nom du plugin du job affiché ; pour un job repris après un changement de page, son slug.
   const [jobPlugin, setJobPlugin] = useState<string | null>(null);
-  const [abortReason, setAbortReason] = useState<string | null>(null);
-  const [finished, setFinished] = useState(false);
+  const job = useSiteJob<SiteJob, Action>({
+    kinds: ["activate", "deactivate", "delete"],
+    noun: (a) => ACTIONS[a].noun,
+    onUpdate: (status) => setJobPlugin((prev) => prev ?? (typeof status.slug === "string" ? status.slug : null)),
+    onFinished: onChanged, // recharge le récap et la liste : état actif/inactif à jour, plugin supprimé retiré
+  });
+  const running = job.running;
 
   // Changer de mode change les sites concernés : on repart d'une sélection vide.
   const chooseMode = (next: Mode) => {
@@ -192,29 +195,10 @@ export function ManagePluginTab({
   const handleRun = async (plugin: InstalledPlugin, action: Action, urls: string[]) => {
     if (urls.length === 0 || !confirmAction(plugin, action, urls.length)) return;
 
-    setLaunchError(null);
-    setAbortReason(null);
-    setFinished(false);
-    setRunning(true);
-    setJobAction(action);
     setJobPlugin(plugin.plugin_name);
-    setJob(Object.fromEntries(urls.map((u) => [u, { status: "pending" as const }])));
-    let jobId: string;
-    try {
-      const { data } = await axios.post<{ job_id: string }>(`${API_URL}/plugins/${action}`, {
-        plugin_path: plugin.plugin_path,
-        urls,
-      });
-      jobId = data.job_id;
-    } catch (e) {
-      setLaunchError(errorDetail(e, `Échec du lancement de ${ACTIONS[action].noun}`));
-      setJob(null); // rien n'a été lancé : pas de lignes « En attente » qui ne bougeraient jamais
-      setJobPlugin(null);
-      setRunning(false);
-      return;
-    }
+    const done = await job.start(action, `/plugins/${action}`, { plugin_path: plugin.plugin_path }, urls);
     // Les sites traités sortent de la sélection : leur état a changé, le bouton s'inverse au rechargement.
-    if (await followJob(jobId, action)) {
+    if (done) {
       setSelected((prev) => {
         const next = new Set(prev[plugin.plugin_path] ?? []);
         for (const u of urls) next.delete(u);
@@ -223,48 +207,9 @@ export function ManagePluginTab({
     }
   };
 
-  // Le job dure plusieurs minutes : on suit sa progression par polling. Appelé aussi pour reprendre
-  // un job lancé avant un changement de page (il tourne sur le serveur, pas dans la page).
-  // Renvoie true si le job est terminé.
-  const followJob = async (jobId: string, kind: Action, resumed = false): Promise<boolean> => {
-    setRunning(true);
-    setJobAction(kind);
-    try {
-      const done = await pollJob<{
-        finished: boolean;
-        aborted_reason: string | null;
-        slug: string;
-        sites: Record<string, SiteJob>;
-      }>(
-        `/plugins/jobs/${jobId}`,
-        (status) => {
-          setJob(status.sites);
-          setAbortReason(status.aborted_reason);
-          setJobPlugin((prev) => prev ?? status.slug);
-        },
-        { signal: getSignal(), firstDelay: resumed ? 0 : 3000 }
-      );
-      if (!done) return false;
-      setFinished(true);
-      onChanged(); // recharge le récap et la liste : état actif/inactif à jour, plugin supprimé retiré
-      return true;
-    } catch (e) {
-      setLaunchError(errorDetail(e, `Suivi de ${ACTIONS[kind].noun} interrompu`));
-      return false;
-    } finally {
-      setRunning(false);
-    }
-  };
-
-  const getSignal = useJobSignal();
-  useResumeJob(["activate", "deactivate", "delete"], (jobId, kind) => void followJob(jobId, kind as Action, true));
-
   const clientByUrl = useMemo(() => new Map(plugins.flatMap((p) => p.sites.map((s) => [s.url, s.client] as const))), [plugins]);
   const clientOf = (url: string) => clientByUrl.get(url) ?? url;
-  const jobEntries = job ? Object.entries(job) : [];
-  const okCount = jobEntries.filter(([, j]) => j.status === "done").length;
-  const errorCount = jobEntries.filter(([, j]) => j.status === "error").length;
-  const jobSpec = ACTIONS[jobAction];
+  const jobSpec = ACTIONS[job.kind ?? "deactivate"];
 
   const statusText = (j: SiteJob): string => {
     switch (j.status) {
@@ -455,53 +400,15 @@ export function ManagePluginTab({
         </>
       )}
 
-      {launchError && (
-        <p className="text-sm mt-3" style={{ color: DANGER }}>
-          {launchError}
-        </p>
-      )}
-      {abortReason && (
-        <p className="text-sm mt-3" style={{ color: WARNING }}>
-          Job arrêté : {abortReason}. Les sites restants ont été ignorés pour ne pas aggraver un blocage.
-        </p>
-      )}
-
-      {jobEntries.length > 0 && (
-        <div className="mt-5">
-          <p className="text-xs mb-2" style={mutedText}>
-            {jobSpec.tab}
-            {jobPlugin ? ` — ${jobPlugin}` : ""} :{" "}
-            {finished
-              ? `terminé, ${plural(okCount, "réussi")}, ${errorCount} en erreur.`
-              : `${okCount + errorCount} / ${jobEntries.length} traités…`}
-          </p>
-          <div className="max-h-96 overflow-y-auto space-y-1">
-            {jobEntries.map(([url, j]) => (
-              <div
-                key={url}
-                className="flex items-start gap-3 text-xs py-1.5 px-2 rounded"
-                style={{ background: "rgba(23,25,28,0.03)" }}
-              >
-                <span className="flex-1" style={{ color: "var(--color-ink)" }}>
-                  {clientOf(url)}
-                </span>
-                <span className="text-right">
-                  <span
-                    style={{ color: j.status === "done" ? "#087A61" : j.status === "error" ? DANGER : "rgba(23,25,28,0.55)" }}
-                  >
-                    {statusText(j)}
-                  </span>
-                  {j.warning && (
-                    <span className="block" style={{ color: WARNING }}>
-                      ⚠️ {j.warning}
-                    </span>
-                  )}
-                </span>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
+      <JobResults
+        sites={job.sites}
+        finished={job.finished}
+        error={job.error}
+        abortReason={job.abortReason}
+        title={`${jobSpec.tab}${jobPlugin ? ` — ${jobPlugin}` : ""}`}
+        clientOf={clientOf}
+        statusText={statusText}
+      />
     </Card>
   );
 }

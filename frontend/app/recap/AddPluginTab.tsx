@@ -3,7 +3,8 @@
 import axios from "axios";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Card } from "@/components/ui/Card";
-import { errorDetail, pollJob, useJobSignal, useResumeJob, type Scope } from "@/lib/jobs";
+import { JobResults } from "@/components/ui/JobResults";
+import { errorDetail, useSiteJob, type Scope } from "@/lib/jobs";
 
 const API_URL = "/api/backend";
 
@@ -34,6 +35,11 @@ const STATUS_LABEL: Record<SiteJob["status"], string> = {
   skipped: "⏭ Ignoré",
 };
 
+function statusText(job: SiteJob): string {
+  if (job.status === "done") return doneLabel(job);
+  return `${STATUS_LABEL[job.status]}${job.message ? ` — ${job.message}` : ""}`;
+}
+
 function formatSize(bytes: number): string {
   return bytes >= 1024 * 1024 ? `${(bytes / 1024 / 1024).toFixed(1)} Mo` : `${Math.max(1, Math.round(bytes / 1024))} Ko`;
 }
@@ -60,11 +66,13 @@ export function AddPluginTab({ onInstalled, scope = "parc" }: { onInstalled: () 
   const [licenseKey, setLicenseKey] = useState("");
   const [showSelectedOnly, setShowSelectedOnly] = useState(false);
 
-  const [running, setRunning] = useState(false);
-  const [installError, setInstallError] = useState<string | null>(null);
-  const [job, setJob] = useState<Record<string, SiteJob> | null>(null);
-  const [abortReason, setAbortReason] = useState<string | null>(null);
-  const [finished, setFinished] = useState(false);
+  // Le job dure plusieurs minutes et tourne sur le serveur : il est repris après un changement de page.
+  const job = useSiteJob<SiteJob, "install">({
+    kinds: ["install"],
+    noun: () => "l'installation",
+    onFinished: onInstalled, // recharge le récap avec les nouveaux états
+  });
+  const running = job.running;
 
   useEffect(() => {
     axios
@@ -155,59 +163,15 @@ export function AddPluginTab({ onInstalled, scope = "parc" }: { onInstalled: () 
     );
     if (!confirmed) return;
 
-    const urls = Array.from(selectedUrls);
-    setInstallError(null);
-    setAbortReason(null);
-    setFinished(false);
-    setRunning(true);
-    setJob(Object.fromEntries(urls.map((u) => [u, { status: "pending" as const }])));
-    let jobId: string;
-    try {
-      const { data } = await axios.post<{ job_id: string }>(`${API_URL}/plugins/install`, {
-        slug: selectedZip.slug,
-        urls,
-        license_key: licenseKey.trim() || null, // le backend ne l'applique qu'à Breakdance
-      });
-      jobId = data.job_id;
-      setLicenseKey("");
-    } catch (e) {
-      setInstallError(errorDetail(e, "Échec du lancement de l'installation"));
-      setRunning(false);
-      return;
-    }
-    await followJob(jobId);
+    const started = job.start("install", "/plugins/install", {
+      slug: selectedZip.slug,
+      license_key: licenseKey.trim() || null, // le backend ne l'applique qu'à Breakdance
+    }, Array.from(selectedUrls));
+    setLicenseKey("");
+    await started;
   };
-
-  // Le job dure plusieurs minutes : on suit sa progression par polling. Appelé aussi pour reprendre
-  // un job lancé avant un changement de page (il tourne sur le serveur, pas dans la page).
-  const followJob = async (jobId: string, resumed = false) => {
-    setRunning(true);
-    try {
-      const done = await pollJob<{ finished: boolean; aborted_reason: string | null; sites: Record<string, SiteJob> }>(
-        `/plugins/jobs/${jobId}`,
-        (status) => {
-          setJob(status.sites);
-          setAbortReason(status.aborted_reason);
-        },
-        { signal: getSignal(), firstDelay: resumed ? 0 : 3000 }
-      );
-      if (!done) return;
-      setFinished(true);
-      onInstalled(); // recharge le récap avec les nouveaux états
-    } catch (e) {
-      setInstallError(errorDetail(e, "Suivi de l'installation interrompu"));
-    } finally {
-      setRunning(false);
-    }
-  };
-
-  const getSignal = useJobSignal();
-  useResumeJob(["install"], (jobId) => void followJob(jobId, true));
 
   const clientOf = (url: string) => sites.find((s) => s.url === url)?.client ?? url;
-  const jobEntries = job ? Object.entries(job) : [];
-  const okCount = jobEntries.filter(([, j]) => j.status === "done").length;
-  const errorCount = jobEntries.filter(([, j]) => j.status === "error").length;
 
   return (
     <div className="space-y-6">
@@ -383,46 +347,14 @@ export function AddPluginTab({ onInstalled, scope = "parc" }: { onInstalled: () 
         >
           {running ? "Installation en cours…" : "Installer sur la sélection"}
         </button>
-        {installError && (
-          <p className="text-sm mt-3" style={{ color: "#dc2626" }}>
-            {installError}
-          </p>
-        )}
-        {abortReason && (
-          <p className="text-sm mt-3" style={{ color: "#b45309" }}>
-            Job arrêté : {abortReason}. Les sites restants ont été ignorés pour ne pas aggraver un blocage.
-          </p>
-        )}
-
-        {jobEntries.length > 0 && (
-          <div className="mt-5">
-            <p className="text-xs mb-2" style={mutedText}>
-              {finished
-                ? `Terminé : ${okCount} réussi${okCount > 1 ? "s" : ""}, ${errorCount} en erreur.`
-                : `${okCount + errorCount} / ${jobEntries.length} traités…`}
-            </p>
-            <div className="max-h-96 overflow-y-auto space-y-1">
-              {jobEntries.map(([url, j]) => (
-                <div
-                  key={url}
-                  className="flex items-start gap-3 text-xs py-1.5 px-2 rounded"
-                  style={{ background: "rgba(23,25,28,0.03)" }}
-                >
-                  <span className="flex-1" style={{ color: "var(--color-ink)" }}>
-                    {clientOf(url)}
-                  </span>
-                  <span
-                    className="text-right"
-                    style={{ color: j.status === "done" ? "#087A61" : j.status === "error" ? "#dc2626" : "rgba(23,25,28,0.55)" }}
-                  >
-                    {j.status === "done" ? doneLabel(j) : STATUS_LABEL[j.status]}
-                    {j.message && j.status !== "done" ? ` — ${j.message}` : ""}
-                  </span>
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
+        <JobResults
+          sites={job.sites}
+          finished={job.finished}
+          error={job.error}
+          abortReason={job.abortReason}
+          clientOf={clientOf}
+          statusText={statusText}
+        />
       </Card>
     </div>
   );

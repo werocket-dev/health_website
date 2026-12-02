@@ -1,5 +1,5 @@
 import axios from "axios";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 
 const API_URL = "/api/backend";
 
@@ -85,4 +85,86 @@ export function useResumeJob(kinds: string[], resume: (jobId: string, kind: stri
       cancelled = true;
     };
   }, [wanted]);
+}
+
+/** État d'un job site par site, tel que renvoyé par `/plugins/jobs/{id}`. */
+export type SiteJobStatus<S> = { finished: boolean; aborted_reason?: string | null; sites: Record<string, S> };
+
+/**
+ * Lancement et suivi d'un job site par site (installation, activation, désactivation, suppression) :
+ * POST de lancement, sondage jusqu'à la fin, reprise automatique d'un job du même type déjà en cours
+ * à l'ouverture du composant.
+ *
+ * `start` et le suivi renvoient true quand le job est terminé (false : lancement refusé, suivi
+ * interrompu ou page quittée). `onFinished` est appelé à la fin du job, `onUpdate` à chaque réponse.
+ */
+export function useSiteJob<S extends { status: string }, K extends string>(options: {
+  kinds: K[];
+  onFinished?: () => void;
+  onUpdate?: (status: SiteJobStatus<S> & Record<string, unknown>) => void;
+  /** Libellé de l'action pour les messages d'erreur : « Échec du lancement de {noun} ». */
+  noun: (kind: K) => string;
+}) {
+  const [sites, setSites] = useState<Record<string, S> | null>(null);
+  const [kind, setKind] = useState<K | null>(null);
+  const [running, setRunning] = useState(false);
+  const [finished, setFinished] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [abortReason, setAbortReason] = useState<string | null>(null);
+
+  // Callbacks lus au moment de l'appel : le suivi dure plus longtemps qu'un rendu.
+  const latest = useRef(options);
+  useEffect(() => {
+    latest.current = options;
+  });
+  const getSignal = useJobSignal();
+
+  const follow = async (jobId: string, k: K, resumed = false): Promise<boolean> => {
+    setRunning(true);
+    setKind(k);
+    try {
+      const done = await pollJob<SiteJobStatus<S> & Record<string, unknown>>(
+        `/plugins/jobs/${jobId}`,
+        (status) => {
+          setSites(status.sites);
+          setAbortReason(status.aborted_reason ?? null);
+          latest.current.onUpdate?.(status);
+        },
+        { signal: getSignal(), firstDelay: resumed ? 0 : 3000 }
+      );
+      if (!done) return false;
+      setFinished(true);
+      latest.current.onFinished?.();
+      return true;
+    } catch (e) {
+      setError(errorDetail(e, `Suivi de ${latest.current.noun(k)} interrompu`));
+      return false;
+    } finally {
+      setRunning(false);
+    }
+  };
+
+  const start = async (k: K, launchPath: string, body: Record<string, unknown>, urls: string[]): Promise<boolean> => {
+    setError(null);
+    setAbortReason(null);
+    setFinished(false);
+    setRunning(true);
+    setKind(k);
+    setSites(Object.fromEntries(urls.map((u) => [u, { status: "pending" } as S])));
+    let jobId: string;
+    try {
+      const { data } = await axios.post<{ job_id: string }>(`${API_URL}${launchPath}`, { ...body, urls });
+      jobId = data.job_id;
+    } catch (e) {
+      setError(errorDetail(e, `Échec du lancement de ${latest.current.noun(k)}`));
+      setSites(null); // rien n'a été lancé : pas de lignes « En attente » qui ne bougeraient jamais
+      setRunning(false);
+      return false;
+    }
+    return follow(jobId, k);
+  };
+
+  useResumeJob(options.kinds, (jobId, k) => void follow(jobId, k as K, true));
+
+  return { sites, kind, running, finished, error, abortReason, start };
 }
