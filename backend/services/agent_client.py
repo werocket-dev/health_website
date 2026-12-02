@@ -70,341 +70,10 @@ def describe_request_error(e: Exception) -> str:
     return str(e)[:80]
 
 
-def connect_to_agent(url):
-    """
-    Connexion sécurisée à l'Agent WeRocket via API REST WordPress.
-    CORRECTIF: Gère les redirections (www vs non-www) pour ne pas perdre le POST.
-    """
-    if not AGENT_AVAILABLE:
-        return None
+# User-Agent « navigateur » : certains pare-feu (Wordfence…) bloquent les clients HTTP par défaut.
+_USER_AGENT = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
+_AGENT_NOT_CONFIGURED = {'success': False, 'error': 'Agent non configuré (variables .env manquantes)'}
 
-    try:
-        # ⚡ ÉTAPE 0 : Résolution de la vraie URL finale (pour éviter le 301 POST->GET)
-        # On fait une requête HEAD simple pour voir où le site nous emmène
-        session = requests.Session()
-        session.headers.update({
-            'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
-        })
-
-        final_base_url = _resolve_final_base_url(session, url)
-
-        # 1. Génération du timestamp
-        timestamp = int(time.time())
-
-        # 2. Construction du message à signer : URL_ORIGINE|timestamp|route
-        # ⚠️ Depuis la version 2.6.3 du plugin, la route est incluse dans le message signé
-        # pour empêcher le replay d'une signature capturée sur une route vers une autre.
-        route = "/werocket/v1/status"
-        message = f"{final_base_url}|{timestamp}|{route}"
-
-        # 3. Signature Ed25519 (clé privée jamais transmise, contrairement au HMAC partagé)
-        signature = _signing_key.sign(message.encode('utf-8')).signature.hex()
-
-        # 4. Données POST
-        payload = {
-            'timestamp': timestamp,
-            'signature': signature
-        }
-
-        # 5. Headers (Avec User-Agent "Navigateur" pour passer Wordfence)
-        headers = {
-            'X-WeRocket-Key': WEROCKET_AGENT_HEADER_KEY,
-            'Content-Type': 'application/json',
-            'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
-        }
-
-        # 6. Envoi POST sur la VRAIE URL finale
-        endpoint = f"{final_base_url}/wp-json/werocket/v1/status"
-
-        print(f"      📡 Appel API sur : {endpoint}") # Debug visuel
-
-        response = session.post(
-            endpoint,
-            json=payload,
-            headers=headers,
-            timeout=15,
-            verify=True
-        )
-
-        # 7. Analyse
-        if response.status_code == 200:
-            try:
-                data = response.json()
-                if data.get('success'):
-                    return {'success': True, 'method': 'Agent', 'data': data}
-            except json.JSONDecodeError:
-                return {'success': False, 'method': 'Agent', 'error': 'Réponse non-JSON'}
-
-        # Gestion fine des erreurs
-        elif response.status_code == 404:
-            # Check si c'est du HTML (page 404 standard) ou JSON
-            if "code" in response.text and "rest_no_route" in response.text:
-                return {'success': False, 'method': 'Agent', 'error': '404 - Route API non déclarée (Flush Permaliens)'}
-            return {'success': False, 'method': 'Agent', 'error': '404 - URL incorrecte ou Plugin inactif'}
-
-        elif response.status_code == 403:
-            return {'success': False, 'method': 'Agent', 'error': '403 - Accès refusé (Clé/Signature)'}
-
-        return {'success': False, 'method': 'Agent', 'error': f'HTTP {response.status_code}'}
-
-    except Exception as e:
-        return {'success': False, 'method': 'Agent', 'error': describe_request_error(e)}
-
-def update_plugin_via_agent(url: str, plugin_slug: str) -> dict:
-    """
-    Déclenche la mise à jour d'un plugin via l'Agent WeRocket WordPress.
-    Timeout élevé (45s) pour laisser WP télécharger et décompresser le .zip.
-    """
-    if not AGENT_AVAILABLE:
-        return {'success': False, 'error': 'Agent non configuré (variables .env manquantes)'}
-
-    try:
-        session = requests.Session()
-        session.headers.update({
-            'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
-        })
-
-        final_base_url = _resolve_final_base_url(session, url)
-
-        timestamp = int(time.time())
-        route = "/werocket/v1/update-plugin"
-        message = f"{final_base_url}|{timestamp}|{route}"
-        signature = _signing_key.sign(message.encode('utf-8')).signature.hex()
-
-        payload = {
-            'timestamp': timestamp,
-            'signature': signature,
-            'plugin_slug': plugin_slug,
-        }
-
-        headers = {
-            'X-WeRocket-Key': WEROCKET_AGENT_HEADER_KEY,
-            'Content-Type': 'application/json',
-            'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
-        }
-
-        endpoint = f"{final_base_url}/wp-json/werocket/v1/update-plugin"
-        print(f"      🔧 Mise à jour plugin '{plugin_slug}' sur : {endpoint}")
-
-        response = session.post(
-            endpoint,
-            json=payload,
-            headers=headers,
-            timeout=45,
-            verify=True
-        )
-
-        print(f"      🔧 Réponse agent update '{plugin_slug}' : HTTP {response.status_code} {response.text[:300]}")
-
-        if response.status_code == 200:
-            try:
-                data = response.json()
-                if data.get('success'):
-                    return {'success': True, 'message': data.get('message', f'{plugin_slug} mis à jour')}
-                return {'success': False, 'error': data.get('message', 'Erreur inconnue depuis WordPress')}
-            except json.JSONDecodeError:
-                return {'success': False, 'error': 'Réponse non-JSON depuis WordPress'}
-
-        elif response.status_code == 404:
-            return {'success': False, 'error': '404 - Route update non disponible (plugin WP à mettre à jour)'}
-        elif response.status_code == 403:
-            return {'success': False, 'error': '403 - Accès refusé (clé invalide)'}
-
-        return {'success': False, 'error': f'HTTP {response.status_code}'}
-
-    except Exception as e:
-        return {'success': False, 'error': describe_request_error(e)}
-
-def delete_theme_via_agent(url: str, theme_slug: str) -> dict:
-    """
-    Supprime un thème inutilisé via l'Agent WeRocket WordPress.
-    """
-    if not AGENT_AVAILABLE:
-        return {'success': False, 'error': 'Agent non configuré (variables .env manquantes)'}
-
-    try:
-        session = requests.Session()
-        session.headers.update({
-            'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
-        })
-
-        final_base_url = _resolve_final_base_url(session, url)
-
-        timestamp = int(time.time())
-        route = "/werocket/v1/delete-theme"
-        message = f"{final_base_url}|{timestamp}|{route}"
-        signature = _signing_key.sign(message.encode('utf-8')).signature.hex()
-
-        payload = {
-            'timestamp': timestamp,
-            'signature': signature,
-            'theme_slug': theme_slug,
-        }
-
-        headers = {
-            'X-WeRocket-Key': WEROCKET_AGENT_HEADER_KEY,
-            'Content-Type': 'application/json',
-            'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
-        }
-
-        endpoint = f"{final_base_url}/wp-json/werocket/v1/delete-theme"
-        print(f"      🗑️  Suppression du thème '{theme_slug}' sur : {endpoint}")
-
-        response = session.post(endpoint, json=payload, headers=headers, timeout=30, verify=True)
-
-        if response.status_code == 200:
-            try:
-                data = response.json()
-                if data.get('success'):
-                    return {'success': True, 'message': data.get('message', f'{theme_slug} supprimé')}
-                return {'success': False, 'error': data.get('message', 'Erreur inconnue depuis WordPress')}
-            except json.JSONDecodeError:
-                return {'success': False, 'error': 'Réponse non-JSON depuis WordPress'}
-        elif response.status_code == 404:
-            return {'success': False, 'error': '404 - Route delete-theme non disponible (plugin WP à mettre à jour)'}
-        elif response.status_code == 403:
-            return {'success': False, 'error': '403 - Accès refusé (clé invalide)'}
-
-        return {'success': False, 'error': f'HTTP {response.status_code}'}
-
-    except Exception as e:
-        return {'success': False, 'error': describe_request_error(e)}
-
-def activate_license_via_agent(url: str, license_key: str) -> dict:
-    """
-    Active/revalide la licence Breakdance via l'Agent WeRocket WordPress.
-    """
-    if not AGENT_AVAILABLE:
-        return {'success': False, 'error': 'Agent non configuré (variables .env manquantes)'}
-
-    try:
-        session = requests.Session()
-        session.headers.update({
-            'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
-        })
-
-        final_base_url = _resolve_final_base_url(session, url)
-
-        timestamp = int(time.time())
-        route = "/werocket/v1/activate-license"
-        message = f"{final_base_url}|{timestamp}|{route}"
-        signature = _signing_key.sign(message.encode('utf-8')).signature.hex()
-
-        payload = {
-            'timestamp': timestamp,
-            'signature': signature,
-            'license_key': license_key,
-        }
-
-        headers = {
-            'X-WeRocket-Key': WEROCKET_AGENT_HEADER_KEY,
-            'Content-Type': 'application/json',
-            'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
-        }
-
-        endpoint = f"{final_base_url}/wp-json/werocket/v1/activate-license"
-        print(f"      🔑 Activation licence Breakdance sur : {endpoint}")  # ne PAS logger license_key
-
-        response = session.post(endpoint, json=payload, headers=headers, timeout=30, verify=True)
-
-        if response.status_code == 200:
-            try:
-                data = response.json()
-                if data.get('success'):
-                    return {'success': True, 'message': data.get('message', 'Licence activée'), 'license': data.get('license')}
-                # L'agent répond 200 + success:false quand la clé est refusée : on remonte
-                # aussi le statut de licence relu, jamais un faux succès.
-                return {'success': False, 'error': data.get('message', 'Erreur inconnue depuis WordPress'), 'license': data.get('license')}
-            except json.JSONDecodeError:
-                return {'success': False, 'error': 'Réponse non-JSON depuis WordPress'}
-        elif response.status_code == 404:
-            return {'success': False, 'error': '404 - Route activate-license non disponible (plugin WP à mettre à jour)'}
-        elif response.status_code == 403:
-            return {'success': False, 'error': '403 - Accès refusé (clé invalide)'}
-
-        return {'success': False, 'error': f'HTTP {response.status_code}'}
-
-    except Exception as e:
-        return {'success': False, 'error': describe_request_error(e)}
-
-def install_plugin_zip(url: str, zip_url: str, sha256: str) -> dict:
-    """
-    Installe/remplace Breakdance depuis un zip hébergé par la plateforme, via
-    la route /werocket/v1/install-plugin-zip de l'Agent. C'est l'agent qui
-    télécharge le zip (hôte à autoriser dans WEROCKET_ZIP_ALLOWED_HOSTS) et
-    vérifie le sha256. Timeout long : téléchargement + décompression côté WP.
-    """
-    if not AGENT_AVAILABLE:
-        return {'success': False, 'error': 'Agent non configuré (variables .env manquantes)'}
-
-    try:
-        session = requests.Session()
-        session.headers.update({
-            'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
-        })
-
-        final_base_url = _resolve_final_base_url(session, url)
-
-        timestamp = int(time.time())
-        route = "/werocket/v1/install-plugin-zip"
-        # La signature couvre aussi sha256 et zip_url (agent ≥ 3.5.0) : exactement
-        # site_url|timestamp|route|sha256|zip_url, avec le sha256 en minuscules et
-        # la MÊME chaîne d'URL que celle placée dans le corps JSON ci-dessous.
-        sha256 = sha256.strip().lower()
-        message = f"{final_base_url}|{timestamp}|{route}|{sha256}|{zip_url}"
-        signature = _signing_key.sign(message.encode('utf-8')).signature.hex()
-
-        payload = {
-            'timestamp': timestamp,
-            'signature': signature,
-            'zip_url': zip_url,
-            'sha256': sha256,
-        }
-        headers = {
-            'X-WeRocket-Key': WEROCKET_AGENT_HEADER_KEY,
-            'Content-Type': 'application/json',
-        }
-
-        endpoint = f"{final_base_url}/wp-json/werocket/v1/install-plugin-zip"
-        print(f"      📦 Installation zip plugin sur : {endpoint}")  # l'URL du zip contient un token : ne pas la logger
-
-        response = session.post(endpoint, json=payload, headers=headers, timeout=300, verify=True)
-
-        try:
-            data = response.json()
-        except json.JSONDecodeError:
-            data = None
-
-        if response.status_code == 200 and isinstance(data, dict):
-            if data.get('success'):
-                return {
-                    'success': True,
-                    'message': data.get('message', 'Plugin installé'),
-                    'old_version': data.get('old_version'),
-                    'new_version': data.get('new_version'),
-                    'was_active': data.get('was_active'),
-                    'installed': data.get('installed'),
-                    'is_active': data.get('is_active'),
-                    'plugin': data.get('plugin'),
-                }
-            return {'success': False, 'error': data.get('message', 'Erreur inconnue depuis WordPress')}
-        if response.status_code == 404 and not (isinstance(data, dict) and data.get('code') not in (None, 'rest_no_route')):
-            return {'success': False, 'error': '404 - Route install-plugin-zip non disponible (agent WP à mettre à jour)'}
-        if isinstance(data, dict) and data.get('message'):
-            return {'success': False, 'error': f"{data['message']} (HTTP {response.status_code})"[:200]}
-        return {'success': False, 'error': f'HTTP {response.status_code}'}
-
-    except Exception as e:
-        return {'success': False, 'error': describe_request_error(e)}
-
-# Actions sur un plugin installé : même signature (site_url|timestamp|route|plugin_path), mêmes
-# paramètres, mêmes erreurs. Clé -> (route, message par défaut, version minimale de l'agent, libellé de log,
-# délai de lecture en secondes : les hooks d'activation d'un gros plugin, WooCommerce par exemple, sont lents).
-_PLUGIN_ACTIONS = {
-    'delete': ('/werocket/v1/delete-plugin', 'Plugin supprimé', '3.6.0', '🗑️  Suppression', 60),
-    'deactivate': ('/werocket/v1/deactivate-plugin', 'Plugin désactivé', '3.7.0', '⏸️  Désactivation', 120),
-    'activate': ('/werocket/v1/activate-plugin', 'Plugin activé', '3.8.0', '▶️  Activation', 120),
-}
 
 def _salvage_agent_json(text: str):
     """Réponse 200 dont le JSON de l'agent est précédé de texte (notice PHP affichée par un plugin) :
@@ -418,155 +87,201 @@ def _salvage_agent_json(text: str):
         return None
     return data if isinstance(data, dict) else None
 
-def _plugin_action_via_agent(url: str, plugin_path: str, action: str) -> dict:
-    """Appelle /delete-plugin, /deactivate-plugin ou /activate-plugin. plugin_path = "dossier/fichier.php",
-    envoyé tel qu'il est signé. Renvoie {'success', 'message', 'warning'?} ou {'success': False, 'error'}."""
-    if not AGENT_AVAILABLE:
-        return {'success': False, 'error': 'Agent non configuré (variables .env manquantes)'}
-    route, default_message, min_version, log_label, read_timeout = _PLUGIN_ACTIONS[action]
+
+def _post_signed(url: str, route: str, fields: dict | None = None, signed: tuple = (), timeout=30, log: str = ''):
+    """Appel signé d'une route de l'agent. Renvoie (response, data) ; data est le JSON décodé (dict) ou None.
+    Les exceptions réseau remontent à l'appelant.
+
+    Message signé (Ed25519) : site_url|timestamp|route[|param…]. La route est signée depuis l'agent 2.6.3
+    (une signature capturée ne peut pas être rejouée sur une autre route) ; `signed` ajoute les paramètres
+    que l'agent vérifie aussi, envoyés exactement sous la forme signée. Le POST part sur l'URL finale du site
+    (redirections www / https résolues avant) : une redirection 301 transformerait le POST en GET."""
+    session = requests.Session()
+    session.headers.update({'User-Agent': _USER_AGENT})
+    base = _resolve_final_base_url(session, url)
+
+    timestamp = int(time.time())
+    message = '|'.join([base, str(timestamp), route, *signed])
+    payload = {
+        'timestamp': timestamp,
+        'signature': _signing_key.sign(message.encode('utf-8')).signature.hex(),
+        **(fields or {}),
+    }
+    headers = {'X-WeRocket-Key': WEROCKET_AGENT_HEADER_KEY, 'Content-Type': 'application/json'}
+
+    endpoint = f"{base}/wp-json{route}"
+    print(f"      {log} sur : {endpoint}")  # jamais les paramètres : clé de licence, URL de zip avec jeton
+    response = session.post(endpoint, json=payload, headers=headers, timeout=timeout, verify=True)
 
     try:
-        session = requests.Session()
-        session.headers.update({
-            'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
-        })
-
-        final_base_url = _resolve_final_base_url(session, url)
-
-        timestamp = int(time.time())
-        message = f"{final_base_url}|{timestamp}|{route}|{plugin_path}"
-        signature = _signing_key.sign(message.encode('utf-8')).signature.hex()
-
-        payload = {
-            'timestamp': timestamp,
-            'signature': signature,
-            'plugin_path': plugin_path,
-        }
-        headers = {
-            'X-WeRocket-Key': WEROCKET_AGENT_HEADER_KEY,
-            'Content-Type': 'application/json',
-        }
-
-        endpoint = f"{final_base_url}/wp-json{route}"
-        print(f"      {log_label} plugin {plugin_path} sur : {endpoint}")
-
-        try:
-            response = session.post(endpoint, json=payload, headers=headers, timeout=(15, read_timeout), verify=True)
-        except requests.exceptions.ReadTimeout:
-            # Le serveur a reçu la requête mais n'a pas répondu à temps : WordPress a pu terminer l'action.
-            # Formulé sans « Délai de réponse » pour que le job ne compte pas ce site comme injoignable.
-            return {'success': False, 'error': f"Pas de réponse de l'agent après {read_timeout} s : l'action a pu aboutir quand même"}
-
-        try:
-            data = response.json()
-        except (json.JSONDecodeError, ValueError):
-            data = _salvage_agent_json(response.text) if response.status_code == 200 else None
+        data = response.json()
+    except ValueError:  # json.JSONDecodeError en hérite
+        data = None
+        if response.status_code == 200:
+            data = _salvage_agent_json(response.text)
             if isinstance(data, dict) and data.get('success'):
                 data.setdefault('warning', 'unexpected_output')
-        code = data.get('code') if isinstance(data, dict) else None
+    return response, data if isinstance(data, dict) else None
 
-        if response.status_code == 200 and isinstance(data, dict):
-            if data.get('success'):
-                result = {'success': True, 'message': data.get('message', default_message)}
-                if data.get('warning'):
-                    result['warning'] = data['warning']
-                return result
-            return {'success': False, 'error': data.get('message', 'Erreur inconnue depuis WordPress')}
-        if response.status_code == 404 and code in (None, 'rest_no_route'):
-            name = route.rsplit('/', 1)[-1]
-            return {'success': False, 'error': f'404 - Route {name} non disponible (agent WP à mettre à jour, version {min_version} minimum)'}
-        # Erreur PHP fatale (pendant les hooks du plugin) : WordPress répond 500 sans passer par l'agent, en
-        # HTML ou avec son JSON générique internal_server_error. L'état final n'est pas connu : WordPress
-        # enregistre le plugin comme actif avant certains hooks, il peut donc être actif malgré l'erreur.
-        has_message = isinstance(data, dict) and bool(data.get('message'))
-        if response.status_code == 500 and (code == 'internal_server_error' or not has_message):
-            verb = {'activate': "l'activation", 'deactivate': 'la désactivation'}.get(action, "l'opération")
-            return {'success': False, 'error': f"Erreur PHP fatale du plugin pendant {verb} (HTTP 500)"}
-        if isinstance(data, dict) and data.get('message'):
-            detail = data['message']
-            wp_code = data.get('data', {}).get('wp_error_code') if isinstance(data.get('data'), dict) else None
-            if wp_code:
-                detail = f"{detail} [{wp_code}]"
-            return {'success': False, 'error': f"{detail} (HTTP {response.status_code})"[:200]}
-        return {'success': False, 'error': f'HTTP {response.status_code}'}
 
+def _call_agent(url: str, route: str, *, fields=None, signed=(), timeout=30, log='',
+                default_message='OK', extra=(), min_version=None, fatal_error=None, timeout_may_succeed=False) -> dict:
+    """Appel d'une route d'action de l'agent, réponse traduite en {'success', 'message', 'warning'?, extra…}
+    ou {'success': False, 'error', extra…}. `extra` : champs de la réponse de l'agent à recopier tels quels.
+
+    timeout_may_succeed : un dépassement du délai de lecture veut dire que WordPress a reçu l'ordre et a pu
+    l'exécuter. Le message évite alors « Délai de réponse », pour que job_guard ne compte pas le site comme injoignable."""
+    if not AGENT_AVAILABLE:
+        return dict(_AGENT_NOT_CONFIGURED)
+    try:
+        response, data = _post_signed(url, route, fields, signed, timeout, log)
+    except requests.exceptions.ReadTimeout as e:
+        if not timeout_may_succeed:
+            return {'success': False, 'error': describe_request_error(e)}
+        read_timeout = timeout[1] if isinstance(timeout, tuple) else timeout
+        return {'success': False, 'error': f"Pas de réponse de l'agent après {read_timeout} s : l'action a pu aboutir quand même"}
     except Exception as e:
         return {'success': False, 'error': describe_request_error(e)}
+
+    status = response.status_code
+    code = data.get('code') if data else None
+
+    if status == 200 and data:
+        if data.get('success'):
+            result = {'success': True, 'message': data.get('message', default_message), **{k: data.get(k) for k in extra}}
+            if data.get('warning'):
+                result['warning'] = data['warning']
+            return result
+        # 200 + success:false : refus métier de l'agent (ex. clé de licence refusée, avec le statut relu).
+        return {'success': False, 'error': data.get('message', 'Erreur inconnue depuis WordPress'),
+                **{k: data[k] for k in extra if k in data}}
+    if status == 200:
+        return {'success': False, 'error': 'Réponse non-JSON depuis WordPress'}
+    # 404 sans code (page HTML) ou rest_no_route : la route n'existe pas sur ce site. Un 404 avec un autre
+    # code est une réponse de l'agent (ex. plugin_not_found) : son message est plus utile.
+    if status == 404 and code in (None, 'rest_no_route'):
+        name = route.rsplit('/', 1)[-1]
+        version = f", version {min_version} minimum" if min_version else ""
+        return {'success': False, 'error': f'404 - Route {name} non disponible (agent WP à mettre à jour{version})'}
+    # Erreur PHP fatale : WordPress répond 500 sans passer par l'agent, en HTML ou avec son JSON générique
+    # internal_server_error. Sans « 403 » ni « Délai » dans le texte : le serveur a répondu, ce n'est pas un blocage.
+    has_message = bool(data and data.get('message'))
+    if status == 500 and (code == 'internal_server_error' or not has_message):
+        return {'success': False, 'error': fatal_error or 'Erreur PHP fatale sur le site (HTTP 500)'}
+    if has_message:
+        detail = data['message']
+        wp_code = data['data'].get('wp_error_code') if isinstance(data.get('data'), dict) else None
+        if wp_code:
+            detail = f"{detail} [{wp_code}]"
+        return {'success': False, 'error': f"{detail} (HTTP {status})"[:200]}
+    if status == 403:
+        return {'success': False, 'error': '403 - Accès refusé (clé invalide)'}
+    return {'success': False, 'error': f'HTTP {status}'}
+
+
+def connect_to_agent(url):
+    """Lecture de l'état du site (/status) : versions, thème, plugins, licences.
+    Renvoie None si l'agent n'est pas configuré. Les textes d'erreur servent de catégories
+    dans les statistiques d'audit (stats["agent_erreurs"]) : les garder stables."""
+    if not AGENT_AVAILABLE:
+        return None
+    try:
+        response, data = _post_signed(url, '/werocket/v1/status', timeout=15, log='📡 Lecture /status')
+    except Exception as e:
+        return {'success': False, 'method': 'Agent', 'error': describe_request_error(e)}
+
+    status = response.status_code
+    if status == 200:
+        if data and data.get('success'):
+            return {'success': True, 'method': 'Agent', 'data': data}
+        if data is None:
+            return {'success': False, 'method': 'Agent', 'error': 'Réponse non-JSON'}
+    elif status == 404:
+        if data and data.get('code') == 'rest_no_route':
+            return {'success': False, 'method': 'Agent', 'error': '404 - Route API non déclarée (Flush Permaliens)'}
+        return {'success': False, 'method': 'Agent', 'error': '404 - URL incorrecte ou Plugin inactif'}
+    elif status == 403:
+        return {'success': False, 'method': 'Agent', 'error': '403 - Accès refusé (Clé/Signature)'}
+    return {'success': False, 'method': 'Agent', 'error': f'HTTP {status}'}
+
+
+def update_plugin_via_agent(url: str, plugin_slug: str) -> dict:
+    """Met à jour un plugin. Délai long : WordPress télécharge et décompresse le zip."""
+    return _call_agent(url, '/werocket/v1/update-plugin', fields={'plugin_slug': plugin_slug}, timeout=45,
+                       log=f"🔧 Mise à jour plugin '{plugin_slug}'", default_message=f'{plugin_slug} mis à jour',
+                       fatal_error='Erreur PHP fatale pendant la mise à jour (HTTP 500)')
+
+
+def delete_theme_via_agent(url: str, theme_slug: str) -> dict:
+    """Supprime un thème inutilisé."""
+    return _call_agent(url, '/werocket/v1/delete-theme', fields={'theme_slug': theme_slug}, timeout=30,
+                       log=f"🗑️  Suppression du thème '{theme_slug}'", default_message=f'{theme_slug} supprimé')
+
+
+def activate_license_via_agent(url: str, license_key: str) -> dict:
+    """Active ou revalide la licence Breakdance. 'license' (statut relu par l'agent) est renvoyé
+    aussi en cas de refus de la clé."""
+    return _call_agent(url, '/werocket/v1/activate-license', fields={'license_key': license_key}, timeout=30,
+                       log='🔑 Activation licence Breakdance', default_message='Licence activée', extra=('license',))
+
+
+def install_plugin_zip(url: str, zip_url: str, sha256: str) -> dict:
+    """Installe ou remplace un plugin depuis un zip hébergé par la plateforme. C'est l'agent qui télécharge
+    le zip (hôte à autoriser dans WEROCKET_ZIP_ALLOWED_HOSTS) et vérifie le sha256. Délai long :
+    téléchargement + décompression côté WordPress."""
+    # Signature : site_url|timestamp|route|sha256|zip_url (agent ≥ 3.5.0), sha256 en minuscules
+    # et la MÊME chaîne d'URL que dans le corps JSON.
+    sha256 = sha256.strip().lower()
+    return _call_agent(url, '/werocket/v1/install-plugin-zip', fields={'zip_url': zip_url, 'sha256': sha256},
+                       signed=(sha256, zip_url), timeout=300, log='📦 Installation zip plugin',
+                       default_message='Plugin installé', min_version='3.5.0',
+                       extra=('old_version', 'new_version', 'was_active', 'installed', 'is_active', 'plugin'),
+                       fatal_error="Erreur PHP fatale pendant l'installation (HTTP 500)")
+
+
+def update_core_via_agent(url: str) -> dict:
+    """Met à jour le core WordPress. Délai long : téléchargement et installation."""
+    return _call_agent(url, '/werocket/v1/update-core', timeout=60, log='🔧 Mise à jour du core WordPress',
+                       default_message='WordPress mis à jour', extra=('version',),
+                       fatal_error='Erreur PHP fatale pendant la mise à jour de WordPress (HTTP 500)')
+
+
+# Actions sur un plugin installé : même signature (site_url|timestamp|route|plugin_path), mêmes paramètres.
+# Clé -> (route, message par défaut, version minimale de l'agent, libellé de log, délai de lecture en secondes :
+# les hooks d'activation d'un gros plugin, WooCommerce par exemple, sont lents, verbe du message d'erreur PHP).
+_PLUGIN_ACTIONS = {
+    'delete': ('/werocket/v1/delete-plugin', 'Plugin supprimé', '3.6.0', '🗑️  Suppression', 60, "l'opération"),
+    'deactivate': ('/werocket/v1/deactivate-plugin', 'Plugin désactivé', '3.7.0', '⏸️  Désactivation', 120, 'la désactivation'),
+    'activate': ('/werocket/v1/activate-plugin', 'Plugin activé', '3.8.0', '▶️  Activation', 120, "l'activation"),
+}
+
+
+def _plugin_action_via_agent(url: str, plugin_path: str, action: str) -> dict:
+    """plugin_path = "dossier/fichier.php", envoyé tel qu'il est signé.
+    Renvoie {'success', 'message', 'warning'?} ou {'success': False, 'error'}."""
+    route, default_message, min_version, log_label, read_timeout, verb = _PLUGIN_ACTIONS[action]
+    # Après une 500, l'état final n'est pas connu : WordPress enregistre le plugin comme actif avant
+    # certains hooks. L'appelant relit le site.
+    return _call_agent(url, route, fields={'plugin_path': plugin_path}, signed=(plugin_path,),
+                       timeout=(15, read_timeout), log=f"{log_label} plugin {plugin_path}",
+                       default_message=default_message, min_version=min_version,
+                       fatal_error=f"Erreur PHP fatale du plugin pendant {verb} (HTTP 500)", timeout_may_succeed=True)
+
 
 def delete_plugin_via_agent(url: str, plugin_path: str) -> dict:
     """Supprime un plugin (désactivation puis suppression des fichiers). Agent ≥ 3.6.0."""
     return _plugin_action_via_agent(url, plugin_path, 'delete')
 
+
 def deactivate_plugin_via_agent(url: str, plugin_path: str) -> dict:
     """Désactive un plugin, sans toucher à ses fichiers. Agent ≥ 3.7.0."""
     return _plugin_action_via_agent(url, plugin_path, 'deactivate')
+
 
 def activate_plugin_via_agent(url: str, plugin_path: str) -> dict:
     """Active un plugin installé (WordPress vérifie versions minimales et plugins requis). Agent ≥ 3.8.0.
     Un plugin qui affiche du texte à l'activation est quand même activé : 'warning' = 'unexpected_output'."""
     return _plugin_action_via_agent(url, plugin_path, 'activate')
-
-def update_core_via_agent(url: str) -> dict:
-    """
-    Déclenche la mise à jour du core WordPress via l'Agent WeRocket.
-    Timeout élevé (60s) pour laisser WP télécharger et installer le core.
-    """
-    if not AGENT_AVAILABLE:
-        return {'success': False, 'error': 'Agent non configuré (variables .env manquantes)'}
-
-    try:
-        session = requests.Session()
-        session.headers.update({
-            'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
-        })
-
-        final_base_url = _resolve_final_base_url(session, url)
-
-        timestamp = int(time.time())
-        route = "/werocket/v1/update-core"
-        message = f"{final_base_url}|{timestamp}|{route}"
-        signature = _signing_key.sign(message.encode('utf-8')).signature.hex()
-
-        payload = {
-            'timestamp': timestamp,
-            'signature': signature,
-        }
-
-        headers = {
-            'X-WeRocket-Key': WEROCKET_AGENT_HEADER_KEY,
-            'Content-Type': 'application/json',
-            'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
-        }
-
-        endpoint = f"{final_base_url}/wp-json/werocket/v1/update-core"
-        print(f"      🔧 Mise à jour du core WordPress sur : {endpoint}")
-
-        response = session.post(
-            endpoint,
-            json=payload,
-            headers=headers,
-            timeout=60,
-            verify=True
-        )
-
-        if response.status_code == 200:
-            try:
-                data = response.json()
-                if data.get('success'):
-                    return {'success': True, 'message': data.get('message', 'WordPress mis à jour'), 'version': data.get('version')}
-                return {'success': False, 'error': data.get('message', 'Erreur inconnue depuis WordPress')}
-            except json.JSONDecodeError:
-                return {'success': False, 'error': 'Réponse non-JSON depuis WordPress'}
-
-        elif response.status_code == 404:
-            return {'success': False, 'error': "404 - Route update-core non disponible (plugin WeRocket Agent à mettre à jour)"}
-        elif response.status_code == 403:
-            return {'success': False, 'error': '403 - Accès refusé (clé invalide)'}
-
-        return {'success': False, 'error': f'HTTP {response.status_code}'}
-
-    except Exception as e:
-        return {'success': False, 'error': describe_request_error(e)}
 
 
 def parse_agent_data(data):

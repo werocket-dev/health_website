@@ -356,6 +356,114 @@ class DeletePluginViaAgentTests(unittest.TestCase):
         self.assertIn("Impossible de désactiver l'agent", result["error"])
 
 
+class AutresRoutesAgentTests(unittest.TestCase):
+    """Les autres routes de l'agent passent par le même appel signé (_call_agent / _post_signed)."""
+
+    def call(self, fn, response, *args):
+        key = DeletePluginViaAgentTests.FakeKey()
+        session = mock.Mock()
+        if isinstance(response, Exception):
+            session.post.side_effect = response
+        else:
+            session.post.return_value = response
+        with mock.patch.object(agent_client, "AGENT_AVAILABLE", True), \
+             mock.patch.object(agent_client, "_signing_key", key), \
+             mock.patch.object(agent_client.requests, "Session", return_value=session), \
+             mock.patch.object(agent_client, "_resolve_final_base_url", lambda s, u: "https://a.fr"), \
+             mock.patch.object(agent_client.time, "time", lambda: 1700000000):
+            result = fn("https://a.fr", *args)
+        return result, key, session
+
+    def reply(self, status, body):
+        r = mock.Mock(status_code=status)
+        r.json.return_value = body
+        return r
+
+    def test_signature_corps_et_delai_par_route(self):
+        ok = {"success": True}
+        cas = (
+            (agent_client.update_plugin_via_agent, ("akismet",), "update-plugin", [], {"plugin_slug": "akismet"}, 45),
+            (agent_client.delete_theme_via_agent, ("twentytwenty",), "delete-theme", [], {"theme_slug": "twentytwenty"}, 30),
+            (agent_client.activate_license_via_agent, ("CLE",), "activate-license", [], {"license_key": "CLE"}, 30),
+            (agent_client.update_core_via_agent, (), "update-core", [], {}, 60),
+            (agent_client.install_plugin_zip, ("https://z/x.zip", " ABC "), "install-plugin-zip",
+             ["abc", "https://z/x.zip"], {"zip_url": "https://z/x.zip", "sha256": "abc"}, 300),
+        )
+        for fn, args, route, signed, fields, timeout in cas:
+            result, key, session = self.call(fn, self.reply(200, ok), *args)
+            self.assertTrue(result["success"], route)
+            self.assertEqual(key.messages, ["|".join(["https://a.fr", "1700000000", f"/werocket/v1/{route}", *signed])])
+            self.assertEqual(session.post.call_args.args[0], f"https://a.fr/wp-json/werocket/v1/{route}")
+            payload = session.post.call_args.kwargs["json"]
+            self.assertEqual({k: v for k, v in payload.items() if k not in ("timestamp", "signature")}, fields)
+            self.assertEqual(payload["timestamp"], 1700000000)
+            self.assertEqual(session.post.call_args.kwargs["timeout"], timeout)
+
+    def test_champs_recopies_de_la_reponse(self):
+        result, *_ = self.call(agent_client.update_core_via_agent, self.reply(200, {"success": True, "version": "6.9"}))
+        self.assertEqual(result, {"success": True, "message": "WordPress mis à jour", "version": "6.9"})
+        result, *_ = self.call(agent_client.install_plugin_zip, self.reply(200, {
+            "success": True, "message": "ok", "new_version": "2.8.3", "installed": True}), "https://z/x.zip", "abc")
+        self.assertEqual(result["new_version"], "2.8.3")
+        self.assertIsNone(result["old_version"])
+
+    def test_licence_refusee_garde_le_statut_relu(self):
+        result, *_ = self.call(agent_client.activate_license_via_agent, self.reply(200, {
+            "success": False, "message": "Clé refusée", "license": {"status": "invalid"}}), "CLE")
+        self.assertEqual(result, {"success": False, "error": "Clé refusée", "license": {"status": "invalid"}})
+
+    def test_route_absente(self):
+        html = mock.Mock(status_code=404)
+        html.json.side_effect = json.JSONDecodeError("x", "<html>", 0)
+        result, *_ = self.call(agent_client.update_core_via_agent, html)
+        self.assertIn("Route update-core non disponible", result["error"])
+        result, *_ = self.call(agent_client.install_plugin_zip, self.reply(404, {"code": "rest_no_route"}), "u", "s")
+        self.assertIn("version 3.5.0 minimum", result["error"])
+
+    def test_refus_403_reste_un_blocage(self):
+        for body in ({}, {"code": "invalid_signature", "message": "Signature invalide"}):
+            result, *_ = self.call(agent_client.update_plugin_via_agent, self.reply(403, body), "akismet")
+            self.assertEqual(job_guard.classify_error(result["error"]), "blocking", body)
+
+    def test_erreur_fatale_et_delai(self):
+        result, *_ = self.call(agent_client.update_plugin_via_agent,
+                               self.reply(500, {"code": "internal_server_error", "message": "<p>x</p>"}), "akismet")
+        self.assertEqual(result["error"], "Erreur PHP fatale pendant la mise à jour (HTTP 500)")
+        # Hors actions sur un plugin, un délai dépassé compte toujours comme une panne de connexion.
+        result, *_ = self.call(agent_client.update_plugin_via_agent, agent_client.requests.exceptions.ReadTimeout(), "akismet")
+        self.assertEqual(job_guard.classify_error(result["error"]), "connection")
+
+    def test_reponse_non_json(self):
+        r = mock.Mock(status_code=200, text="<html>maintenance</html>")
+        r.json.side_effect = json.JSONDecodeError("x", r.text, 0)
+        result, *_ = self.call(agent_client.delete_theme_via_agent, r, "t")
+        self.assertEqual(result, {"success": False, "error": "Réponse non-JSON depuis WordPress"})
+
+    def test_status_garde_ses_categories_d_erreur(self):
+        """Les textes servent de clés dans stats["agent_erreurs"] de l'audit."""
+        html = mock.Mock(status_code=404)
+        html.json.side_effect = json.JSONDecodeError("x", "<html>", 0)
+        cas = (
+            (self.reply(404, {"code": "rest_no_route"}), "404 - Route API non déclarée (Flush Permaliens)"),
+            (html, "404 - URL incorrecte ou Plugin inactif"),
+            (self.reply(403, {"message": "x"}), "403 - Accès refusé (Clé/Signature)"),
+            (self.reply(502, {}), "HTTP 502"),
+            (agent_client.requests.exceptions.ConnectTimeout(), "Délai de connexion dépassé (serveur injoignable ou IP bloquée)"),
+        )
+        for response, error in cas:
+            result, *_ = self.call(agent_client.connect_to_agent, response)
+            self.assertEqual(result, {"success": False, "method": "Agent", "error": error})
+        result, key, session = self.call(agent_client.connect_to_agent, self.reply(200, {"success": True, "plugins": []}))
+        self.assertEqual(result, {"success": True, "method": "Agent", "data": {"success": True, "plugins": []}})
+        self.assertEqual(key.messages, ["https://a.fr|1700000000|/werocket/v1/status"])
+        self.assertEqual(session.post.call_args.kwargs["timeout"], 15)
+
+    def test_sans_cle_agent(self):
+        with mock.patch.object(agent_client, "AGENT_AVAILABLE", False):
+            self.assertIsNone(agent_client.connect_to_agent("https://a.fr"))
+            self.assertFalse(agent_client.update_core_via_agent("https://a.fr")["success"])
+
+
 class ApiTests(TempFiles):
     def setUp(self):
         super().setUp()
