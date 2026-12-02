@@ -398,19 +398,32 @@ def install_plugin_zip(url: str, zip_url: str, sha256: str) -> dict:
         return {'success': False, 'error': describe_request_error(e)}
 
 # Actions sur un plugin installé : même signature (site_url|timestamp|route|plugin_path), mêmes
-# paramètres, mêmes erreurs. Clé -> (route, message par défaut, version minimale de l'agent, libellé de log).
+# paramètres, mêmes erreurs. Clé -> (route, message par défaut, version minimale de l'agent, libellé de log,
+# délai de lecture en secondes : les hooks d'activation d'un gros plugin, WooCommerce par exemple, sont lents).
 _PLUGIN_ACTIONS = {
-    'delete': ('/werocket/v1/delete-plugin', 'Plugin supprimé', '3.6.0', '🗑️  Suppression'),
-    'deactivate': ('/werocket/v1/deactivate-plugin', 'Plugin désactivé', '3.7.0', '⏸️  Désactivation'),
-    'activate': ('/werocket/v1/activate-plugin', 'Plugin activé', '3.8.0', '▶️  Activation'),
+    'delete': ('/werocket/v1/delete-plugin', 'Plugin supprimé', '3.6.0', '🗑️  Suppression', 60),
+    'deactivate': ('/werocket/v1/deactivate-plugin', 'Plugin désactivé', '3.7.0', '⏸️  Désactivation', 120),
+    'activate': ('/werocket/v1/activate-plugin', 'Plugin activé', '3.8.0', '▶️  Activation', 120),
 }
+
+def _salvage_agent_json(text: str):
+    """Réponse 200 dont le JSON de l'agent est précédé de texte (notice PHP affichée par un plugin) :
+    on récupère le JSON en fin de corps. None si on n'en trouve pas."""
+    start = (text or '').rfind('{"success"')
+    if start == -1:
+        return None
+    try:
+        data = json.loads(text[start:])
+    except ValueError:
+        return None
+    return data if isinstance(data, dict) else None
 
 def _plugin_action_via_agent(url: str, plugin_path: str, action: str) -> dict:
     """Appelle /delete-plugin, /deactivate-plugin ou /activate-plugin. plugin_path = "dossier/fichier.php",
     envoyé tel qu'il est signé. Renvoie {'success', 'message', 'warning'?} ou {'success': False, 'error'}."""
     if not AGENT_AVAILABLE:
         return {'success': False, 'error': 'Agent non configuré (variables .env manquantes)'}
-    route, default_message, min_version, log_label = _PLUGIN_ACTIONS[action]
+    route, default_message, min_version, log_label, read_timeout = _PLUGIN_ACTIONS[action]
 
     try:
         session = requests.Session()
@@ -437,12 +450,19 @@ def _plugin_action_via_agent(url: str, plugin_path: str, action: str) -> dict:
         endpoint = f"{final_base_url}/wp-json{route}"
         print(f"      {log_label} plugin {plugin_path} sur : {endpoint}")
 
-        response = session.post(endpoint, json=payload, headers=headers, timeout=60, verify=True)
+        try:
+            response = session.post(endpoint, json=payload, headers=headers, timeout=(15, read_timeout), verify=True)
+        except requests.exceptions.ReadTimeout:
+            # Le serveur a reçu la requête mais n'a pas répondu à temps : WordPress a pu terminer l'action.
+            # Formulé sans « Délai de réponse » pour que le job ne compte pas ce site comme injoignable.
+            return {'success': False, 'error': f"Pas de réponse de l'agent après {read_timeout} s : l'action a pu aboutir quand même"}
 
         try:
             data = response.json()
         except (json.JSONDecodeError, ValueError):
-            data = None
+            data = _salvage_agent_json(response.text) if response.status_code == 200 else None
+            if isinstance(data, dict) and data.get('success'):
+                data.setdefault('warning', 'unexpected_output')
         code = data.get('code') if isinstance(data, dict) else None
 
         if response.status_code == 200 and isinstance(data, dict):
@@ -455,12 +475,13 @@ def _plugin_action_via_agent(url: str, plugin_path: str, action: str) -> dict:
         if response.status_code == 404 and code in (None, 'rest_no_route'):
             name = route.rsplit('/', 1)[-1]
             return {'success': False, 'error': f'404 - Route {name} non disponible (agent WP à mettre à jour, version {min_version} minimum)'}
-        # Erreur PHP fatale (pendant les hooks d'activation ou de désactivation du plugin) : WordPress
-        # répond 500 sans passer par l'agent, en HTML ou avec son JSON générique internal_server_error.
-        if response.status_code == 500 and code in (None, 'internal_server_error'):
-            if action == 'activate':
-                return {'success': False, 'error': "Le plugin a planté pendant l'activation (erreur PHP fatale) : il reste inactif (HTTP 500)"}
-            return {'success': False, 'error': "Le site a planté pendant l'opération (erreur PHP fatale du plugin) (HTTP 500)"}
+        # Erreur PHP fatale (pendant les hooks du plugin) : WordPress répond 500 sans passer par l'agent, en
+        # HTML ou avec son JSON générique internal_server_error. L'état final n'est pas connu : WordPress
+        # enregistre le plugin comme actif avant certains hooks, il peut donc être actif malgré l'erreur.
+        has_message = isinstance(data, dict) and bool(data.get('message'))
+        if response.status_code == 500 and (code == 'internal_server_error' or not has_message):
+            verb = {'activate': "l'activation", 'deactivate': 'la désactivation'}.get(action, "l'opération")
+            return {'success': False, 'error': f"Erreur PHP fatale du plugin pendant {verb} (HTTP 500)"}
         if isinstance(data, dict) and data.get('message'):
             detail = data['message']
             wp_code = data.get('data', {}).get('wp_error_code') if isinstance(data.get('data'), dict) else None
@@ -708,4 +729,35 @@ def refresh_site_in_results(url: str) -> dict:
             return {'success': False, 'error': file_error or "Site absent de results.json (pas encore audité)"}
 
     return {'success': True, 'updates_count': parsed["updates_info"]["count_updates"],
-            'updates_needed': parsed["updates_info"]["updates_needed"]}
+            'updates_needed': parsed["updates_info"]["updates_needed"],
+            'plugins_installed': parsed["plugins_installed"]}
+
+def set_plugin_active_in_results(url: str, plugin_path: str, is_active: bool) -> bool:
+    """Enregistre l'état d'un plugin quand le site n'a pas pu être relu après une activation ou une
+    désactivation réussie : sans ça, l'interface afficherait l'ancien état et proposerait la même action.
+    Renvoie True si au moins un fichier a été modifié."""
+    changed = False
+    with results_lock:
+        for path in (RESULTS_FILE, TEST_RESULTS_FILE):
+            if not os.path.exists(path):
+                continue
+            try:
+                with open(path, "r", encoding="utf-8") as f:
+                    results = json.load(f)
+            except Exception:
+                continue
+            touched = False
+            for entry in results:
+                if entry.get("url") != url:
+                    continue
+                for p in entry.get("plugins_installed") or []:
+                    if p.get("path") == plugin_path and p.get("is_active") != is_active:
+                        p["is_active"] = is_active
+                        touched = True
+            if touched:
+                try:
+                    write_json_atomic(path, results)
+                    changed = True
+                except Exception:
+                    pass
+    return changed

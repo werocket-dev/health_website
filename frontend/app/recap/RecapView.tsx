@@ -223,7 +223,9 @@ export function RecapView({
 
   // L'onglet est dans l'URL (#plugins…) : un lien ou un rechargement retombe sur le bon onglet.
   useEffect(() => {
-    const hash = window.location.hash.slice(1) as RecapTab;
+    const raw = window.location.hash.slice(1);
+    // Ancien nom de l'onglet « Gérer un plugin » : les favoris #suppression y mènent toujours.
+    const hash = (raw === "suppression" ? "gestion" : raw) as RecapTab;
     if (RECAP_TABS.includes(hash)) setTab(hash);
   }, []);
 

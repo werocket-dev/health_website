@@ -146,6 +146,21 @@ class RefreshTests(TempFiles):
             self.assertEqual(e["wp_version"], "6.8")
             self.assertIn("refreshed_at", e)
 
+    def test_la_relecture_renvoie_l_etat_des_plugins(self):
+        self.write(self.parc, [self.entry()])
+        res = agent_client.refresh_site_in_results(self.URL)
+        self.assertEqual([(p["path"], p["is_active"]) for p in res["plugins_installed"]], [("akismet/akismet.php", True)])
+
+    def test_etat_enregistre_sans_relecture(self):
+        plugin = {"name": "Akismet", "path": "akismet/akismet.php", "is_active": True}
+        self.write(self.parc, [self.entry(plugins_installed=[dict(plugin)]), {"url": "https://b.fr", "plugins_installed": [dict(plugin)]}])
+        self.write(self.test, [self.entry(plugins_installed=[dict(plugin)])])
+        self.assertTrue(agent_client.set_plugin_active_in_results(self.URL, "akismet/akismet.php", False))
+        self.assertFalse(self.read(self.parc)[0]["plugins_installed"][0]["is_active"])
+        self.assertFalse(self.read(self.test)[0]["plugins_installed"][0]["is_active"])
+        self.assertTrue(self.read(self.parc)[1]["plugins_installed"][0]["is_active"])  # autre site intact
+        self.assertFalse(agent_client.set_plugin_active_in_results(self.URL, "inconnu/inconnu.php", False))
+
     def test_site_seulement_dans_le_test(self):
         self.write(self.test, [self.entry()])
         self.assertTrue(agent_client.refresh_site_in_results(self.URL)["success"])
@@ -298,9 +313,34 @@ class DeletePluginViaAgentTests(unittest.TestCase):
         for response in (crash_html, crash_wp):
             result, *_ = self.run_delete(response, agent_client.activate_plugin_via_agent)
             self.assertFalse(result["success"])
-            self.assertIn("reste inactif", result["error"])
+            self.assertIn("Erreur PHP fatale", result["error"])
+            self.assertNotIn("inactif", result["error"])  # l'état réel n'est pas connu : il est relu ensuite
             # Une 500 prouve que le serveur répond : elle ne doit pas compter comme un blocage.
             self.assertEqual(job_guard.classify_error(result["error"]), "other")
+
+    def test_suppression_en_500_garde_le_message_de_wordpress(self):
+        result, *_ = self.run_delete(self.reply(500, {"message": "Impossible de supprimer le dossier : permissions"}))
+        self.assertIn("permissions", result["error"])
+        self.assertNotIn("PHP fatale", result["error"])
+
+    def test_texte_parasite_avant_le_json(self):
+        r = mock.Mock(status_code=200, text='<br /><b>Deprecated</b>: x {"success":true,"message":"Plugin activé","plugin":"a"}')
+        r.json.side_effect = json.JSONDecodeError("x", r.text, 0)
+        result, *_ = self.run_delete(r, agent_client.activate_plugin_via_agent)
+        self.assertEqual(result, {"success": True, "message": "Plugin activé", "warning": "unexpected_output"})
+
+    def test_delai_de_reponse_depasse_n_est_pas_une_panne_de_connexion(self):
+        session = mock.Mock()
+        session.post.side_effect = agent_client.requests.exceptions.ReadTimeout()
+        with mock.patch.object(agent_client, "AGENT_AVAILABLE", True), \
+             mock.patch.object(agent_client, "_signing_key", self.FakeKey()), \
+             mock.patch.object(agent_client.requests, "Session", return_value=session), \
+             mock.patch.object(agent_client, "_resolve_final_base_url", lambda s, u: "https://a.fr"):
+            result = agent_client.activate_plugin_via_agent("https://a.fr", "akismet/akismet.php")
+        self.assertFalse(result["success"])
+        self.assertIn("a pu aboutir", result["error"])
+        self.assertEqual(job_guard.classify_error(result["error"]), "other")
+        self.assertEqual(session.post.call_args.kwargs["timeout"], (15, 120))
 
     def test_agent_trop_ancien_indique_la_version(self):
         for fn, version in ((agent_client.deactivate_plugin_via_agent, "3.7.0"),
@@ -621,8 +661,9 @@ class SiteJobRunnerTests(TempFiles):
             "https://a.fr": {"success": True, "message": "Plugin activé", "warning": "unexpected_output"},
             "https://b.fr": {"success": True, "message": "Plugin déjà actif"},
         }
-        with mock.patch.object(self.main, "activate_plugin_via_agent", lambda url, path: replies[url]):
-            job = self.run_job(list(replies), self.main._plugin_action("activate", "akismet/akismet.php"))
+        with mock.patch.object(self.main, "activate_plugin_via_agent", lambda url, path: replies[url]), \
+             mock.patch.object(self.main, "refresh_site_in_results", self.relu(True)):
+            job = self.run_job(list(replies), self.main._plugin_action("activate", "akismet/akismet.php"), refresh_after=False)
         a, b = job["sites"]["https://a.fr"], job["sites"]["https://b.fr"]
         self.assertEqual((a["status"], a["is_active"], a["message"]), ("done", True, "Plugin activé"))
         self.assertIn("texte", a["warning"])
@@ -630,9 +671,53 @@ class SiteJobRunnerTests(TempFiles):
         self.assertNotIn("warning", b)
 
         with mock.patch.object(self.main, "deactivate_plugin_via_agent",
-                               lambda url, path: {"success": False, "error": "404 - Route deactivate-plugin non disponible"}):
-            job = self.run_job(["https://a.fr"], self.main._plugin_action("deactivate", "akismet/akismet.php"))
+                               lambda url, path: {"success": False, "error": "404 - Route deactivate-plugin non disponible"}), \
+             mock.patch.object(self.main, "refresh_site_in_results", self.relu(True)):
+            job = self.run_job(["https://a.fr"], self.main._plugin_action("deactivate", "akismet/akismet.php"), refresh_after=False)
         self.assertEqual(job["sites"]["https://a.fr"]["status"], "error")
+        self.assertIn("état relu sur le site : actif", job["sites"]["https://a.fr"]["message"])
+
+    def relu(self, is_active):
+        """refresh_site_in_results simulé : le site relu a akismet dans l'état donné."""
+        def refresh(url):
+            self.refreshed.append(url)
+            return {"success": True, "plugins_installed": [{"path": "akismet/akismet.php", "is_active": is_active}]}
+        return refresh
+
+    def test_echec_de_l_activation_mais_plugin_actif_a_la_relecture(self):
+        # Erreur 500 après l'enregistrement du plugin comme actif : l'interface doit le dire.
+        with mock.patch.object(self.main, "activate_plugin_via_agent",
+                               lambda url, path: {"success": False, "error": "Erreur PHP fatale du plugin pendant l'activation (HTTP 500)"}), \
+             mock.patch.object(self.main, "refresh_site_in_results", self.relu(True)):
+            job = self.run_job(["https://a.fr"], self.main._plugin_action("activate", "akismet/akismet.php"), refresh_after=False)
+        site = job["sites"]["https://a.fr"]
+        self.assertEqual(site["status"], "error")
+        self.assertIn("état relu sur le site : actif", site["message"])
+        self.assertEqual(self.refreshed, ["https://a.fr"])
+
+    def test_agent_injoignable_pas_de_relecture(self):
+        with mock.patch.object(self.main, "activate_plugin_via_agent",
+                               lambda url, path: {"success": False, "error": "Délai de connexion dépassé (serveur injoignable ou IP bloquée)"}):
+            job = self.run_job(["https://a.fr"], self.main._plugin_action("activate", "akismet/akismet.php"), refresh_after=False)
+        self.assertEqual(job["sites"]["https://a.fr"]["status"], "error")
+        self.assertEqual(self.refreshed, [])
+
+    def test_succes_mais_relecture_impossible_enregistre_l_etat_annonce(self):
+        saved = []
+        with mock.patch.object(self.main, "deactivate_plugin_via_agent", lambda url, path: {"success": True, "message": "Plugin désactivé"}), \
+             mock.patch.object(self.main, "refresh_site_in_results", lambda url: {"success": False, "error": "Agent injoignable"}), \
+             mock.patch.object(self.main, "set_plugin_active_in_results", lambda *a: saved.append(a) or True):
+            job = self.run_job(["https://a.fr"], self.main._plugin_action("deactivate", "akismet/akismet.php"), refresh_after=False)
+        self.assertEqual((job["sites"]["https://a.fr"]["status"], job["sites"]["https://a.fr"]["is_active"]), ("done", False))
+        self.assertEqual(saved, [("https://a.fr", "akismet/akismet.php", False)])
+
+    def test_succes_annonce_mais_etat_relu_contraire(self):
+        with mock.patch.object(self.main, "deactivate_plugin_via_agent", lambda url, path: {"success": True, "message": "Plugin désactivé"}), \
+             mock.patch.object(self.main, "refresh_site_in_results", self.relu(True)):
+            job = self.run_job(["https://a.fr"], self.main._plugin_action("deactivate", "akismet/akismet.php"), refresh_after=False)
+        site = job["sites"]["https://a.fr"]
+        self.assertEqual((site["status"], site["is_active"]), ("error", True))
+        self.assertIn("relu actif", site["message"])
 
     def test_pas_de_relecture_quand_l_action_la_fait_deja(self):
         self.run_job(["https://a.fr"], lambda url, state: {"success": True, "message": "ok"}, refresh_after=False)

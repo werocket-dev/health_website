@@ -181,7 +181,8 @@ export function ManagePluginTab({
         : "";
       return window.confirm(
         `Désactiver "${plugin.plugin_name}" sur ${sites} ?\n\n` +
-          "Les fichiers restent en place. Les plugins qui dépendent de celui-ci peuvent cesser de fonctionner." +
+          "Les fichiers restent en place. Les plugins qui dépendent de celui-ci peuvent cesser de fonctionner.\n" +
+          "En multisite, un plugin activé pour tout le réseau est désactivé pour tout le réseau." +
           critical
       );
     }
@@ -207,6 +208,8 @@ export function ManagePluginTab({
       jobId = data.job_id;
     } catch (e) {
       setLaunchError(errorDetail(e, `Échec du lancement de ${ACTIONS[action].noun}`));
+      setJob(null); // rien n'a été lancé : pas de lignes « En attente » qui ne bougeraient jamais
+      setJobPlugin(null);
       setRunning(false);
       return;
     }

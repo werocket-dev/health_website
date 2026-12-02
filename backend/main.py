@@ -32,6 +32,7 @@ from audit_engine import (
     activate_license_via_agent,
     install_plugin_zip,
     refresh_site_in_results,
+    set_plugin_active_in_results,
     call_pb_worker,
 )
 from services.config import RESULTS_FILE, LAST_AUDIT_FILE, scope_files
@@ -1029,22 +1030,62 @@ _PLUGIN_WARNINGS = {
     "unexpected_output": "le plugin a affiché du texte pendant l'activation (sans gravité)",
 }
 
+def _state_label(is_active: bool) -> str:
+    return "actif" if is_active else "inactif"
+
 def _plugin_action(kind: str, plugin_path: str):
+    """Action d'un job sur un site. Pour activer/désactiver, le site est relu par l'action elle-même,
+    même après un échec : une erreur 500 ou un délai dépassé n'empêchent pas WordPress d'avoir changé
+    l'état du plugin, et l'interface doit afficher l'état réel (voir _refreshes_itself)."""
     spec = _PLUGIN_ACTIONS[kind]
 
     def action(url: str, state: dict) -> dict:
         res = spec["call"](url, plugin_path)
+        if kind == "delete":
+            if not res.get("success"):
+                return res
+            return {"success": True, "message": res.get("message", spec["default"]), "fields": dict(spec["fields"])}
+
+        expected = spec["fields"]["is_active"]
+        # Agent injoignable : inutile de relire le site, ce serait un deuxième délai d'attente pour rien.
+        connection_error = not res.get("success") and job_guard.classify_error(res.get("error", "")) == "connection"
+        real = None
+        refresh = {"success": False}
+        if not connection_error:
+            refresh = refresh_site_in_results(url)
+            if refresh.get("success"):
+                real = next((p.get("is_active") for p in refresh.get("plugins_installed") or []
+                             if p.get("path") == plugin_path), None)
+
         if not res.get("success"):
-            return res
-        fields = dict(spec["fields"])
+            error = res.get("error", "Erreur inconnue")
+            if real is not None:
+                error = f"{error} — état relu sur le site : {_state_label(real)}"
+            elif not connection_error:
+                error = f"{error} — état réel non vérifié"
+            return {"success": False, "error": error}
+
+        if not refresh.get("success"):
+            # Relecture impossible : on enregistre l'état annoncé par l'agent plutôt que de garder l'ancien.
+            print(f"[audit] ⚠️  {url} non relu après {spec['label']} ({refresh.get('error')}) : état enregistré sans relecture")
+            set_plugin_active_in_results(url, plugin_path, expected)
+        fields = {"is_active": real if real is not None else expected}
         if res.get("warning"):
             fields["warning"] = _PLUGIN_WARNINGS.get(res["warning"], res["warning"])
+        if real is not None and real != expected:
+            return {"success": True, "status": "error", "fields": fields,
+                    "message": f"L'agent a répondu « {res.get('message', spec['default'])} », mais le plugin est relu {_state_label(real)}"}
         return {"success": True, "message": res.get("message", spec["default"]), "fields": fields}
     return action
 
+def _refreshes_itself(kind: str) -> bool:
+    """Activer/désactiver relisent le site dans l'action : le runner n'a pas à le refaire."""
+    return kind in ("activate", "deactivate")
+
 async def _run_plugin_action_job(job_id: str, kind: str, plugin_path: str, urls: List[str]):
     label = f"{_PLUGIN_ACTIONS[kind]['label']} {plugin_path}"
-    await _run_site_job(job_id, urls, _plugin_action(kind, plugin_path), label)
+    await _run_site_job(job_id, urls, _plugin_action(kind, plugin_path), label,
+                        refresh_after=not _refreshes_itself(kind))
 
 async def _start_plugin_action(request: Request, kind: str, body: PluginActionRequest) -> dict:
     """Valide la demande puis lance l'action sur les sites choisis, en arrière-plan.
@@ -1061,7 +1102,8 @@ async def _start_plugin_action(request: Request, kind: str, body: PluginActionRe
 
     label = f"{_PLUGIN_ACTIONS[kind]['label']} {body.plugin_path}"
     print(f"[audit] /api/plugins/{kind} from {request.client.host} plugin={body.plugin_path} sites={len(urls)}")
-    job_id = _start_site_job(kind, body.plugin_path, urls, _plugin_action(kind, body.plugin_path), label)
+    job_id = _start_site_job(kind, body.plugin_path, urls, _plugin_action(kind, body.plugin_path), label,
+                             refresh_after=not _refreshes_itself(kind))
     return {"job_id": job_id}
 
 @app.post("/api/plugins/delete", dependencies=[Depends(require_api_key)])

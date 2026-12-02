@@ -41,7 +41,9 @@ Routes de l'agent : `/status`, `/update-plugin`, `/update-core`, `/set-allowed-i
 | 404 `plugin_not_found` | Plugin non installé. |
 | 404 `rest_no_route` | Agent trop ancien pour cette route. |
 | 500 `activate_failed` | WordPress a refusé l'activation : motif dans `message`, cause dans `data.wp_error_code` (PHP trop ancien, plugin requis manquant…). |
-| 500 sans JSON de l'agent | Le plugin a planté (erreur PHP fatale) pendant ses hooks. À l'activation, il reste inactif. |
+| 500 sans JSON de l'agent | Le plugin a planté (erreur PHP fatale) pendant ses hooks. Son état final n'est pas garanti : WordPress l'enregistre comme actif avant certains hooks. |
+
+Après une activation ou une désactivation, réussie ou non, le backend relit le site (`/status`) et affiche l'état réel du plugin ; si la relecture échoue après un succès, l'état annoncé par l'agent est enregistré. Délai de réponse : 120 s (60 s pour la suppression) ; un dépassement n'est pas compté comme un serveur injoignable, l'action ayant pu aboutir.
 
 La désactivation exécute les hooks du plugin ; en multisite, un plugin activé pour le réseau est désactivé pour le réseau. L'activation, elle, ne concerne que le site appelé. Rien n'empêche de désactiver un plugin critique (Breakdance, WooCommerce…) : l'interface demande une confirmation.
 

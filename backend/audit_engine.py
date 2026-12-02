@@ -32,6 +32,7 @@ from services.agent_client import (
     install_plugin_zip,
     parse_agent_data,
     refresh_site_in_results,
+    set_plugin_active_in_results,
 )
 from services.scraper import scan_tech, scan_plugins_versions
 from services.plugin_updates import check_updates_api, build_plugins_payload
