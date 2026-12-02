@@ -4,7 +4,7 @@ import axios from "axios";
 import { useEffect, useMemo, useState } from "react";
 import { Card } from "@/components/ui/Card";
 import { JobResults } from "@/components/ui/JobResults";
-import { useSiteJob, type Scope } from "@/lib/jobs";
+import { useResumeJob, useSiteJob, type Scope } from "@/lib/jobs";
 import { AddPluginTab } from "./AddPluginTab";
 
 const API_URL = "/api/backend";
@@ -106,11 +106,14 @@ export function ManagePluginTab({
   reloadKey,
   onChanged,
   initialMode = "state",
+  onModeChange,
 }: {
   scope: Scope;
   reloadKey: number;
   onChanged: () => void;
   initialMode?: Mode;
+  /** Prévenu à chaque changement de mode (le parent l'inscrit dans l'URL). */
+  onModeChange?: (mode: Mode) => void;
 }) {
   // Liste à part du récap (volumineuse) : chargée à l'ouverture de l'onglet et après chaque rechargement.
   const [plugins, setPlugins] = useState<InstalledPlugin[]>([]);
@@ -125,7 +128,9 @@ export function ManagePluginTab({
       .catch(() => setLoadError("Impossible de charger la liste des plugins."));
   }, [scope, reloadKey]);
 
-  const [mode, setMode] = useState<Mode>(initialMode);
+  const [chosenMode, setChosenMode] = useState<Mode>(initialMode);
+  // Installation en cours dans le mode Installer : la barre de modes est bloquée, comme pendant un job ici.
+  const [installRunning, setInstallRunning] = useState(false);
   const [query, setQuery] = useState("");
   const [expanded, setExpanded] = useState<string | null>(null);
   const [selected, setSelected] = useState<Record<string, Set<string>>>({});
@@ -139,12 +144,19 @@ export function ManagePluginTab({
     onFinished: onChanged, // recharge le récap et la liste : état actif/inactif à jour, plugin supprimé retiré
   });
   const running = job.running;
+  // Un job d'activation, de désactivation ou de suppression s'affiche dans les modes liste : s'il tourne
+  // (repris à l'ouverture de l'onglet, par exemple), on n'affiche pas l'écran d'installation.
+  const mode: Mode = running && chosenMode === "install" ? "state" : chosenMode;
 
   // Changer de mode change les sites concernés : on repart d'une sélection vide.
   const chooseMode = (next: Mode) => {
-    setMode(next);
+    setChosenMode(next);
     setSelected({});
+    onModeChange?.(next);
   };
+
+  // Installation lancée avant un changement de page : on rouvre le mode Installer, qui en reprend le suivi.
+  useResumeJob(["install"], () => chooseMode("install"));
 
   /** Sites cochables : tous pour la suppression, ceux dont l'état est connu pour activer/désactiver. */
   const selectable = (site: Site) => mode === "delete" || toggleFor(site) !== null;
@@ -240,7 +252,7 @@ export function ManagePluginTab({
         <button
           key={m}
           onClick={() => chooseMode(m)}
-          disabled={running}
+          disabled={running || installRunning}
           className="px-3 py-1 rounded-full text-xs font-semibold cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
           style={
             mode === m
@@ -264,7 +276,7 @@ export function ManagePluginTab({
             {MODES.install.help}
           </p>
         </Card>
-        <AddPluginTab scope={scope} onInstalled={onChanged} />
+        <AddPluginTab scope={scope} onInstalled={onChanged} onRunningChange={setInstallRunning} />
       </div>
     );
   }

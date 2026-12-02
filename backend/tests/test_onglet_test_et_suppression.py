@@ -458,6 +458,18 @@ class AutresRoutesAgentTests(unittest.TestCase):
         self.assertEqual(key.messages, ["https://a.fr|1700000000|/werocket/v1/status"])
         self.assertEqual(session.post.call_args.kwargs["timeout"], 15)
 
+    def test_long_message_403_garde_le_code_http(self):
+        result, *_ = self.call(agent_client.update_plugin_via_agent,
+                               self.reply(403, {"code": "waf", "message": "x" * 400}), "akismet")
+        self.assertTrue(result["error"].endswith("(HTTP 403)"))
+        self.assertEqual(job_guard.classify_error(result["error"]), "blocking")
+
+    def test_status_route_absente_avec_notice_php(self):
+        r = mock.Mock(status_code=404, text='<b>Notice</b> {"code":"rest_no_route","message":"No route"}')
+        r.json.side_effect = json.JSONDecodeError("x", r.text, 0)
+        result, *_ = self.call(agent_client.connect_to_agent, r)
+        self.assertEqual(result["error"], "404 - Route API non déclarée (Flush Permaliens)")
+
     def test_sans_cle_agent(self):
         with mock.patch.object(agent_client, "AGENT_AVAILABLE", False):
             self.assertIsNone(agent_client.connect_to_agent("https://a.fr"))

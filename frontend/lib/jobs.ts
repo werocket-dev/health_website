@@ -146,8 +146,15 @@ export function useSiteJob<S extends { status: string }, K extends string>(optio
     }
   };
 
-  /** `urls` : sites du job, affichés « En attente » le temps du lancement ; `body` est envoyé tel quel. */
-  const start = async (k: K, launchPath: string, body: Record<string, unknown>, urls: string[]): Promise<boolean> => {
+  /** `urls` : sites du job, affichés « En attente » le temps du lancement ; `body` est envoyé tel quel.
+   *  `onLaunched` : appelé une fois le job accepté par le serveur (ex. vider un champ de clé de licence). */
+  const start = async (
+    k: K,
+    launchPath: string,
+    body: Record<string, unknown>,
+    urls: string[],
+    onLaunched?: () => void
+  ): Promise<boolean> => {
     setError(null);
     setAbortReason(null);
     setFinished(false);
@@ -158,6 +165,7 @@ export function useSiteJob<S extends { status: string }, K extends string>(optio
     try {
       const { data } = await axios.post<{ job_id: string }>(`${API_URL}${launchPath}`, body);
       jobId = data.job_id;
+      onLaunched?.();
     } catch (e) {
       setError(errorDetail(e, `Échec du lancement de ${latest.current.noun(k)}`));
       setSites(null); // rien n'a été lancé : pas de lignes « En attente » qui ne bougeraient jamais

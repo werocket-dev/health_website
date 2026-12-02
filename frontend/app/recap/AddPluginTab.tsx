@@ -52,7 +52,16 @@ function doneLabel(job: SiteJob): string {
 
 const mutedText = { color: "rgba(23,25,28,0.5)" };
 
-export function AddPluginTab({ onInstalled, scope = "parc" }: { onInstalled: () => void; scope?: Scope }) {
+export function AddPluginTab({
+  onInstalled,
+  onRunningChange,
+  scope = "parc",
+}: {
+  onInstalled: () => void;
+  /** Prévenu quand une installation démarre ou se termine (le parent bloque alors sa navigation). */
+  onRunningChange?: (running: boolean) => void;
+  scope?: Scope;
+}) {
   const [zips, setZips] = useState<PluginZip[]>([]);
   const [selectedSlug, setSelectedSlug] = useState<string | null>(null);
   const [uploadProgress, setUploadProgress] = useState<number | null>(null);
@@ -73,6 +82,9 @@ export function AddPluginTab({ onInstalled, scope = "parc" }: { onInstalled: () 
     onFinished: onInstalled, // recharge le récap avec les nouveaux états
   });
   const running = job.running;
+  useEffect(() => {
+    onRunningChange?.(running);
+  }, [running, onRunningChange]);
 
   useEffect(() => {
     axios
@@ -164,13 +176,17 @@ export function AddPluginTab({ onInstalled, scope = "parc" }: { onInstalled: () 
     if (!confirmed) return;
 
     const urls = Array.from(selectedUrls);
-    const started = job.start("install", "/plugins/install", {
-      slug: selectedZip.slug,
+    await job.start(
+      "install",
+      "/plugins/install",
+      {
+        slug: selectedZip.slug,
+        urls,
+        license_key: licenseKey.trim() || null, // le backend ne l'applique qu'à Breakdance
+      },
       urls,
-      license_key: licenseKey.trim() || null, // le backend ne l'applique qu'à Breakdance
-    }, urls);
-    setLicenseKey("");
-    await started;
+      () => setLicenseKey("") // gardée si le lancement est refusé
+    );
   };
 
   const clientOf = (url: string) => sites.find((s) => s.url === url)?.client ?? url;

@@ -86,14 +86,13 @@ export function useBreakdanceInstall(onFinished: () => void) {
     if (urls.length === 0 || !zip) return;
     setShowModal(false);
     const key = licenseKey.trim() || null;
-    const started = job.start(
+    await job.start(
       "breakdance",
       "/breakdance/install-and-activate",
       { sites: urls.map((url) => ({ url, license_key: key })) },
-      urls
+      urls,
+      () => setLicenseKey("") // gardée si le lancement est refusé
     );
-    setLicenseKey("");
-    await started;
   };
 
   return {

@@ -124,13 +124,15 @@ def _post_signed(url: str, route: str, fields: dict | None = None, signed: tuple
     return response, data if isinstance(data, dict) else None
 
 
-def _call_agent(url: str, route: str, *, fields=None, signed=(), timeout=30, log='',
+def _call_agent(url: str, route: str, *, fields=None, signed=(), timeout=30, log='', log_response=True,
                 default_message='OK', extra=(), min_version=None, fatal_error=None, timeout_may_succeed=False) -> dict:
     """Appel d'une route d'action de l'agent, réponse traduite en {'success', 'message', 'warning'?, extra…}
     ou {'success': False, 'error', extra…}. `extra` : champs de la réponse de l'agent à recopier tels quels.
 
     timeout_may_succeed : un dépassement du délai de lecture veut dire que WordPress a reçu l'ordre et a pu
-    l'exécuter. Le message évite alors « Délai de réponse », pour que job_guard ne compte pas le site comme injoignable."""
+    l'exécuter. Le message évite alors « Délai de réponse », pour que job_guard ne compte pas le site comme injoignable.
+    log_response : trace la réponse brute de l'agent (diagnostic des faux succès « Déjà à jour ») ; à couper
+    quand elle peut contenir un secret."""
     if not AGENT_AVAILABLE:
         return dict(_AGENT_NOT_CONFIGURED)
     try:
@@ -145,6 +147,8 @@ def _call_agent(url: str, route: str, *, fields=None, signed=(), timeout=30, log
 
     status = response.status_code
     code = data.get('code') if data else None
+    if log_response:
+        print(f"      ↩ Réponse agent {route.rsplit('/', 1)[-1]} : HTTP {status} {str(response.text or '')[:300]}")
 
     if status == 200 and data:
         if data.get('success'):
@@ -173,7 +177,8 @@ def _call_agent(url: str, route: str, *, fields=None, signed=(), timeout=30, log
         wp_code = data['data'].get('wp_error_code') if isinstance(data.get('data'), dict) else None
         if wp_code:
             detail = f"{detail} [{wp_code}]"
-        return {'success': False, 'error': f"{detail} (HTTP {status})"[:200]}
+        # Message tronqué avant le suffixe : job_guard cherche « 403 » / « 429 » dans le texte.
+        return {'success': False, 'error': f"{detail[:180]} (HTTP {status})"}
     if status == 403:
         return {'success': False, 'error': '403 - Accès refusé (clé invalide)'}
     return {'success': False, 'error': f'HTTP {status}'}
@@ -197,7 +202,8 @@ def connect_to_agent(url):
         if data is None:
             return {'success': False, 'method': 'Agent', 'error': 'Réponse non-JSON'}
     elif status == 404:
-        if data and data.get('code') == 'rest_no_route':
+        # Texte brut en secours : une notice PHP avant le JSON empêche de le décoder.
+        if (data.get('code') if data else None) == 'rest_no_route' or (data is None and 'rest_no_route' in str(response.text or '')):
             return {'success': False, 'method': 'Agent', 'error': '404 - Route API non déclarée (Flush Permaliens)'}
         return {'success': False, 'method': 'Agent', 'error': '404 - URL incorrecte ou Plugin inactif'}
     elif status == 403:
@@ -222,7 +228,8 @@ def activate_license_via_agent(url: str, license_key: str) -> dict:
     """Active ou revalide la licence Breakdance. 'license' (statut relu par l'agent) est renvoyé
     aussi en cas de refus de la clé."""
     return _call_agent(url, '/werocket/v1/activate-license', fields={'license_key': license_key}, timeout=30,
-                       log='🔑 Activation licence Breakdance', default_message='Licence activée', extra=('license',))
+                       log='🔑 Activation licence Breakdance', log_response=False,
+                       default_message='Licence activée', extra=('license',))
 
 
 def install_plugin_zip(url: str, zip_url: str, sha256: str) -> dict:

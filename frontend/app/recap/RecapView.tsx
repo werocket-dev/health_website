@@ -109,6 +109,7 @@ export function RecapView({
 
   const goTab = (next: RecapTab, sub?: ProblemTab) => {
     setTab(next);
+    setManageMode(undefined); // #ajout ne vaut que pour l'ouverture de la page
     if (sub) setProblemTab(sub);
     window.history.replaceState(null, "", `#${next}`);
   };
@@ -315,7 +316,14 @@ export function RecapView({
               </div>
 
               {tab === "gestion" && (
-                <ManagePluginTab scope={scope} reloadKey={retryCount} onChanged={reload} initialMode={manageMode} />
+                <ManagePluginTab
+                  scope={scope}
+                  reloadKey={retryCount}
+                  onChanged={reload}
+                  initialMode={manageMode}
+                  // Mode Installer dans l'URL (#ajout) : un rechargement de la page y revient.
+                  onModeChange={(m) => window.history.replaceState(null, "", m === "install" ? "#ajout" : "#gestion")}
+                />
               )}
             </>
           )}
