@@ -1,20 +1,22 @@
-import Link from "next/link";
-import { PageHeading } from "@/components/layout/AppShell";
+"use client";
 
-// Rubrique en construction : les actions plugins sont encore dans les onglets du tableau de bord.
+import { useScope } from "@/lib/scope";
+import { RecapView } from "../../recap/RecapView";
+
+// Actions sur le parc (mises à jour, thèmes, licences Breakdance, gestion des plugins). La clé
+// repart de zéro au changement de périmètre : pas de sélection du parc appliquée à l'échantillon.
 export default function PluginsPage() {
+  const scope = useScope();
   return (
-    <div className="p-8">
-      <div className="max-w-7xl mx-auto space-y-6">
-        <PageHeading title="Plugins" subtitle="Mises à jour, installation, activation et suppression sur le parc." />
-        <p className="text-sm" style={{ color: "#5C636B" }}>
-          Cette rubrique arrive bientôt. En attendant, les actions sur les plugins sont dans les onglets du{" "}
-          <Link href="/" className="underline font-medium" style={{ color: "var(--color-ink)" }}>
-            tableau de bord
-          </Link>
-          .
-        </p>
-      </div>
-    </div>
+    <RecapView
+      key={scope}
+      scope={scope}
+      title="Plugins"
+      subtitle={
+        scope === "test"
+          ? "Mises à jour, thèmes, licences et gestion des plugins sur les sites de l'échantillon."
+          : "Mises à jour, thèmes, licences et gestion des plugins sur le parc."
+      }
+    />
   );
 }

@@ -1,9 +1,8 @@
 "use client";
 
 import axios from "axios";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Card } from "@/components/ui/Card";
-import { RecapView } from "../recap/RecapView";
 
 const API_URL = "/api/backend";
 const MAX_RANDOM = 50;
@@ -14,7 +13,9 @@ type Progress = { status: "idle" | "running" | "done" | "error"; percent: number
 
 const mutedText = { color: "rgba(23,25,28,0.5)" };
 
-export function TestView() {
+/** Contrôles de l'échantillon de test : tirage au hasard ou choix des sites, puis audit court.
+ *  `onAuditDone` est appelé à la fin d'un audit, pour recharger les données affichées. */
+export function TestControls({ onAuditDone }: { onAuditDone?: () => void }) {
   const [count, setCount] = useState(5);
   const [sites, setSites] = useState<Site[]>([]);
   const [query, setQuery] = useState("");
@@ -22,7 +23,10 @@ export function TestView() {
 
   const [progress, setProgress] = useState<Progress | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [reloadKey, setReloadKey] = useState(0);
+  const onDone = useRef(onAuditDone);
+  useEffect(() => {
+    onDone.current = onAuditDone;
+  });
 
   const running = progress?.status === "running";
 
@@ -50,7 +54,7 @@ export function TestView() {
         }
         setProgress(data);
         if (data.status === "done") {
-          setReloadKey((n) => n + 1);
+          onDone.current?.();
           setTimeout(() => setProgress(null), 3000);
         }
       } catch {
@@ -91,7 +95,7 @@ export function TestView() {
 
   const clampedCount = Math.min(MAX_RANDOM, Math.max(1, Math.floor(count) || 1));
 
-  const controls = (
+  return (
     <Card title="Lancer un test">
       <p className="text-xs mb-4" style={mutedText}>
         Un test audite quelques sites seulement et garde ses résultats à part : le récap du parc n&apos;est pas modifié. Chaque
@@ -213,6 +217,4 @@ export function TestView() {
       )}
     </Card>
   );
-
-  return <RecapView scope="test" topSlot={controls} reloadKey={reloadKey} />;
 }

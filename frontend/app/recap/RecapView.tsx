@@ -73,10 +73,14 @@ export type RecapScope = Scope;
 // topSlot s'affiche au-dessus du récap ; reloadKey force un rechargement des données.
 export function RecapView({
   scope,
+  title,
+  subtitle,
   topSlot,
   reloadKey = 0,
 }: {
   scope: RecapScope;
+  title: string;
+  subtitle?: ReactNode;
   topSlot?: ReactNode;
   reloadKey?: number;
 }) {
@@ -193,10 +197,7 @@ export function RecapView({
     <div>
       <div className="p-8">
         <div className="max-w-7xl mx-auto space-y-6">
-          <PageHeading
-            title="Tableau de bord"
-            subtitle={scope === "test" ? "Échantillon de test : audits courts et mêmes actions que sur le parc." : "Ce qu'il reste à traiter sur le parc."}
-          />
+          <PageHeading title={title} subtitle={subtitle} />
           {topSlot}
           {loading && <p style={{ color: "rgba(23,25,28,0.5)" }}>Chargement...</p>}
           {error && (

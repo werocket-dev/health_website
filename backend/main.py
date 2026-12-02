@@ -37,7 +37,7 @@ from audit_engine import (
 )
 from services.config import RESULTS_FILE, LAST_AUDIT_FILE, scope_files
 from services.pocketbase_client import is_php_obsolete
-from services import breakdance_zip, job_guard, plugin_zip, url_guard
+from services import breakdance_zip, job_guard, operations_log, plugin_zip, url_guard
 
 # Chargement des variables d'environnement
 load_dotenv()
@@ -107,15 +107,20 @@ _audit_progress: dict = {"status": "idle", "percent": 0, "label": ""}
 def _on_progress(data: dict):
     _audit_progress.update(data)
 
-async def _run_audit_locked(*args, **kwargs):
+async def _run_audit_locked(sites_list, progress_callback, limit, random_sample, scope):
     """
     Empêche deux audits de tourner en même temps (ex. deux onglets ouverts,
     ou double-clic malgré la désactivation du bouton côté front) — deux
     run_audit() concurrents se marchent dessus sur results.json et sur
     l'écriture PocketBase groupée.
     """
+    started_at = operations_log.now_utc()
+    # Audit complet, nouveaux sites, échantillon tiré au hasard ou choisi (onglet Test).
+    detail = (f"{len(sites_list)} site(s)" if sites_list is not None
+              else f"{limit} site(s) au hasard" if limit else "tout le parc")
     try:
-        await run_audit(*args, **kwargs)
+        await run_audit(sites_list, progress_callback, limit, random_sample, scope)
+        operations_log.record("audit", started_at=started_at, scope=scope, detail=detail)
     except Exception as e:
         # Sans ça le statut restait « running » à jamais : le front sondait /api/progress
         # sans fin et la barre ne bougeait plus.
@@ -123,6 +128,7 @@ async def _run_audit_locked(*args, **kwargs):
         sentry_sdk.capture_exception(e)
         reason = (str(e).splitlines() or [type(e).__name__])[0][:200]
         _audit_progress.update({"status": "error", "percent": 0, "label": f"Audit interrompu : {reason}"})
+        operations_log.record("audit", started_at=started_at, status="error", scope=scope, detail=reason)
     finally:
         _audit_progress["_locked"] = False
 
@@ -283,6 +289,54 @@ def _compute_installed_plugins(data: list[dict]) -> list[dict]:
         key=lambda x: (-x["sites_count"], x["plugin_name"].lower()),
     )
 
+# Santé visuelle : une seule règle partout (tableau de bord, filtres de la page Sites) — le
+# pire score des 3 captures (accueil, contact, mobile), avec les seuils du modèle (tf_worker) :
+# > 70 OK, > 50 à vérifier, sinon à corriger.
+IA_SEUIL_OK = 70
+IA_SEUIL_A_VERIFIER = 50
+_IA_CAPTURES = (("accueil", "ia_status", "ia_score"),
+                ("contact", "ia_status_contact", "ia_score_contact"),
+                ("mobile", "ia_status_mobile", "ia_score_mobile"))
+
+def _ia_scores(d: dict) -> dict:
+    """Scores des captures réellement analysées ({} si aucune : site jamais capturé ou capture en échec)."""
+    return {
+        label: int(d.get(score_key) or 0)
+        for label, status_key, score_key in _IA_CAPTURES
+        if d.get(status_key) and d.get(status_key) not in ("N/A", "ERREUR")
+    }
+
+def _ia_classe(scores: dict) -> Optional[str]:
+    """« a_corriger », « a_verifier », « ok », ou None sans score."""
+    if not scores:
+        return None
+    pire = min(scores.values())
+    if pire > IA_SEUIL_OK:
+        return "ok"
+    return "a_verifier" if pire > IA_SEUIL_A_VERIFIER else "a_corriger"
+
+def _compute_ia_sante(data: list[dict]) -> dict:
+    """Répartition du parc selon le pire score IA. Les sites en erreur HTTP sont comptés à part :
+    leur capture est une page d'erreur, le score n'a pas de sens."""
+    sante = {"a_corriger": [], "a_verifier": [], "ok": 0, "sans_score": 0, "erreur_http": 0}
+    for d in data:
+        if _is_http_error(d):
+            sante["erreur_http"] += 1
+            continue
+        scores = _ia_scores(d)
+        classe = _ia_classe(scores)
+        if classe is None:
+            sante["sans_score"] += 1
+        elif classe == "ok":
+            sante["ok"] += 1
+        else:
+            pire = min(scores, key=scores.get)
+            sante[classe].append({"client": d.get("client"), "url": d.get("url"), "scores": scores,
+                                  "pire_capture": pire, "pire_score": scores[pire]})
+    for classe in ("a_corriger", "a_verifier"):
+        sante[classe].sort(key=lambda s: (s["pire_score"], s["client"] or ""))
+    return sante
+
 def _compute_recap_from_results(data: list[dict]) -> dict:
     # Sites dont l'accueil répond 4xx/5xx (403 pare-feu, 500 erreur critique...) :
     # la capture est alors une page d'erreur, le score IA n'a pas de sens — on les
@@ -365,6 +419,9 @@ def _compute_recap_from_results(data: list[dict]) -> dict:
 
     return {
         "total_sites": len(data),
+        "ia_sante": _compute_ia_sante(data),
+        "maj_critiques": sum(1 for d in data if "🔴" in (d.get("mises_a_jour") or "")),
+        "updates_pending": sum(d.get("updates_count") or 0 for d in data),
         "ia_faible": ia_faible,
         "http_erreur": http_erreur,
         "plugin_frequency": plugin_frequency,
@@ -762,6 +819,8 @@ async def _run_breakdance_job(job_id: str, sites: List[BreakdanceInstallSite]):
         await asyncio.gather(*(one(s) for s in sites))
     finally:
         job["finished"] = True
+        operations_log.record("breakdance", started_at=job.get("started_at"), detail="Breakdance",
+                              counts=operations_log.summarize_sites(job["sites"]))
 
 @app.post("/api/breakdance/install-and-activate", dependencies=[Depends(require_api_key)])
 async def breakdance_install_and_activate(request: Request, body: BreakdanceInstallRequest):
@@ -792,6 +851,7 @@ async def breakdance_install_and_activate(request: Request, body: BreakdanceInst
         "finished": False,
         "aborted_reason": None,
         "kind": "breakdance",
+        "started_at": operations_log.now_utc(),
         "sites": {s.url: {"status": "pending"} for s in sites},
     }
     for old in list(_bd_jobs)[:-10]:
@@ -934,8 +994,12 @@ async def _run_site_job(job_id: str, urls: List[str], action, label: str, refres
         await asyncio.gather(*(one(u) for u in urls))
     finally:
         job["finished"] = True
+        operations_log.record(job.get("kind") or "action", started_at=job.get("started_at"), scope=job.get("scope"),
+                              detail=None if job.get("kind") == "refresh" else job.get("slug"),
+                              counts=operations_log.summarize_sites(job["sites"]))
 
-def _start_site_job(kind: str, slug: str, urls: List[str], action, label: str, refresh_after: bool = True) -> str:
+def _start_site_job(kind: str, slug: str, urls: List[str], action, label: str, refresh_after: bool = True,
+                    scope: Optional[str] = None) -> str:
     """Crée le job (un seul à la fois, tous types confondus) et le lance en arrière-plan."""
     import asyncio, uuid
     if _audit_progress.get("_locked"):
@@ -948,6 +1012,8 @@ def _start_site_job(kind: str, slug: str, urls: List[str], action, label: str, r
         "aborted_reason": None,
         "kind": kind,  # install, delete, deactivate, activate ou refresh : l'interface s'en sert pour reprendre le suivi
         "slug": slug,
+        "scope": scope,
+        "started_at": operations_log.now_utc(),
         "sites": {u: {"status": "pending"} for u in urls},
     }
     for old in list(_pz_jobs)[:-10]:
@@ -1144,7 +1210,8 @@ async def refresh_plugins_list(request: Request, body: PluginRefreshRequest):
 
     print(f"[audit] /api/plugins/refresh from {request.client.host} scope={body.scope} sites={len(urls)}")
     # refresh_after=False : l'action elle-même relit le site et réécrit results.json.
-    job_id = _start_site_job("refresh", "refresh", urls, _refresh_action, "actualisation", refresh_after=False)
+    job_id = _start_site_job("refresh", "refresh", urls, _refresh_action, "actualisation", refresh_after=False,
+                             scope=body.scope)
     return {"job_id": job_id}
 
 @app.get("/api/plugins/installed", dependencies=[Depends(require_api_key)])
@@ -1169,6 +1236,11 @@ def plugin_install_job_status(job_id: str):
     if not job:
         raise HTTPException(status_code=404, detail="Job introuvable (backend redémarré ?)")
     return job
+
+@app.get("/api/operations", dependencies=[Depends(require_api_key)])
+def list_operations(limit: int = Query(8, ge=1, le=50)):
+    """Dernières opérations terminées (audits, actualisations, installations…), la plus récente d'abord."""
+    return {"operations": operations_log.read(limit)}
 
 @app.get("/api/progress", dependencies=[Depends(require_api_key)])
 async def get_progress():

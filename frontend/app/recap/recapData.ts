@@ -58,8 +58,30 @@ export type HttpErrorSite = {
   http_status: number;
 };
 
+/** Site classé par son pire score IA (sur les 3 captures). */
+export type IaSiteScore = {
+  client: string;
+  url: string;
+  scores: Record<string, number>;
+  pire_capture: string;
+  pire_score: number;
+};
+
+/** Santé visuelle : pire des 3 captures, > 70 OK, > 50 à vérifier, sinon à corriger. */
+export type IaSante = {
+  a_corriger: IaSiteScore[];
+  a_verifier: IaSiteScore[];
+  ok: number;
+  sans_score: number;
+  erreur_http: number;
+};
+
 export type RecapData = {
   total_sites: number;
+  /** Absents du récap de secours PocketBase (aucun audit encore lancé). */
+  ia_sante?: IaSante;
+  maj_critiques?: number;
+  updates_pending?: number;
   ia_faible: IAFaibleSite[];
   http_erreur: HttpErrorSite[];
   plugin_frequency: PluginFrequency[];

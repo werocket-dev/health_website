@@ -13,7 +13,20 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.environ.setdefault("BACKEND_API_KEY", "test-key")
 
-from services import plugin_zip, url_guard
+from services import operations_log, plugin_zip, url_guard
+
+_ops_tmp = tempfile.TemporaryDirectory()
+_ops_patch = mock.patch.object(operations_log, "OPERATIONS_FILE", os.path.join(_ops_tmp.name, "operations.json"))
+
+
+def setUpModule():
+    # Les jobs lancés par les tests écrivent leur bilan : jamais dans le vrai journal (data/).
+    _ops_patch.start()
+
+
+def tearDownModule():
+    _ops_patch.stop()
+    _ops_tmp.cleanup()
 
 PLUGIN_PHP = "<?php\n/*\nPlugin Name: Mon Plugin\nVersion: 1.4.2\n*/\n"
 

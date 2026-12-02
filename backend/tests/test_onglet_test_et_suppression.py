@@ -13,7 +13,20 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.environ.setdefault("BACKEND_API_KEY", "test-key")
 
-from services import agent_client, config, job_guard, json_store, url_guard
+from services import agent_client, config, job_guard, json_store, operations_log, url_guard
+
+_ops_tmp = tempfile.TemporaryDirectory()
+_ops_patch = mock.patch.object(operations_log, "OPERATIONS_FILE", os.path.join(_ops_tmp.name, "operations.json"))
+
+
+def setUpModule():
+    # Les jobs lancés par les tests écrivent leur bilan : jamais dans le vrai journal (data/).
+    _ops_patch.start()
+
+
+def tearDownModule():
+    _ops_patch.stop()
+    _ops_tmp.cleanup()
 
 
 def agent_payload(plugins, wp="6.8", php="8.3.0"):
@@ -786,6 +799,96 @@ class ResultsScopeTests(TempFiles):
     def test_scope_invalide(self):
         self.assertEqual(self.get("/api/results", scope="x").status_code, 400)
         self.assertEqual(self.get("/api/stats", scope="x").status_code, 400)
+
+
+class IaSanteTests(unittest.TestCase):
+    """Règle IA unique : pire score des 3 captures, > 70 OK, > 50 à vérifier, sinon à corriger."""
+
+    def setUp(self):
+        import main
+        self.main = main
+
+    def site(self, url, accueil=None, contact=None, mobile=None, **extra):
+        d = {"client": url, "url": url, **extra}
+        for key, score in (("", accueil), ("_contact", contact), ("_mobile", mobile)):
+            if score is not None:
+                d[f"ia_status{key}"], d[f"ia_score{key}"] = "OK", score
+        return d
+
+    def test_classement_sur_le_pire_score(self):
+        sante = self.main._compute_ia_sante([
+            self.site("ok", 95, 90, 71),
+            self.site("verif", 95, 70, 80),
+            self.site("corrige", 90, 51, 12),
+            self.site("limite", 50),
+            self.site("sans"),
+            self.site("erreur", 90, 90, 90, ia_status_mobile="ERREUR"),
+            self.site("http", 10, http_status=503),
+        ])
+        self.assertEqual(sante["ok"], 2)  # « ok » et « erreur » (capture en échec ignorée)
+        self.assertEqual([s["url"] for s in sante["a_verifier"]], ["verif"])
+        self.assertEqual([s["url"] for s in sante["a_corriger"]], ["corrige", "limite"])
+        self.assertEqual((sante["a_corriger"][0]["pire_capture"], sante["a_corriger"][0]["pire_score"]), ("mobile", 12))
+        self.assertEqual((sante["sans_score"], sante["erreur_http"]), (1, 1))
+
+    def test_le_recap_expose_la_sante_et_les_maj(self):
+        recap = self.main._compute_recap_from_results([
+            self.site("a", 30, updates_count=2, mises_a_jour="x||🔴 X (1 → 2) - CRITIQUE: faille"),
+            self.site("b", 90, updates_count=1),
+        ])
+        self.assertEqual(len(recap["ia_sante"]["a_corriger"]), 1)
+        self.assertEqual((recap["maj_critiques"], recap["updates_pending"]), (1, 3))
+
+
+class OperationsLogTests(TempFiles):
+    def setUp(self):
+        super().setUp()
+        self.path = os.path.join(self.tmp.name, "operations.json")
+        self.patch(operations_log, "OPERATIONS_FILE", self.path)
+
+    def test_journal_plus_recent_d_abord_et_borne(self):
+        self.patch(operations_log, "MAX_ENTRIES", 3)
+        for i in range(5):
+            operations_log.record("refresh", started_at=None, detail=str(i))
+        self.assertEqual([e["detail"] for e in operations_log.read(10)], ["4", "3", "2"])
+        self.assertEqual(len(operations_log.read(2)), 2)
+
+    def test_journal_illisible(self):
+        with open(self.path, "w") as f:
+            f.write("pas du json")
+        self.assertEqual(operations_log.read(), [])
+        operations_log.record("audit", started_at=None)  # repart d'un journal vide, sans lever
+        self.assertEqual([e["kind"] for e in operations_log.read()], ["audit"])
+
+    def test_bilan_par_site(self):
+        counts = operations_log.summarize_sites({
+            "a": {"status": "done"}, "b": {"status": "error"}, "c": {"status": "skipped"}, "d": {"status": "installed"}})
+        self.assertEqual(counts, {"total": 4, "ok": 2, "errors": 1, "skipped": 1})
+
+    def test_un_job_termine_et_un_audit_sont_journalises(self):
+        import main
+        self.patch(main, "_BD_PACE_SECONDS", (0, 0))
+        self.patch(main.job_guard, "resolve_ip", lambda url: "10.0.0.1")
+        main._pz_jobs["j"] = {"finished": False, "aborted_reason": None, "kind": "delete", "slug": "akismet/akismet.php",
+                              "started_at": "2026-01-01 10:00:00", "sites": {"https://a.fr": {"status": "pending"}}}
+        asyncio.run(main._run_site_job("j", ["https://a.fr"], lambda url, state: {"success": True}, "test", False))
+
+        async def boom(*args):
+            raise RuntimeError("panne")
+
+        main._audit_progress["_locked"] = True
+        with mock.patch.object(main, "run_audit", boom):
+            asyncio.run(main._run_audit_locked(None, main._on_progress, 5, True, "test"))
+        audit, job = operations_log.read()
+        self.assertEqual((audit["kind"], audit["status"], audit["scope"], audit["detail"]), ("audit", "error", "test", "panne"))
+        self.assertEqual((job["kind"], job["detail"], job["ok"], job["started_at"]),
+                         ("delete", "akismet/akismet.php", 1, "2026-01-01 10:00:00"))
+
+        from fastapi.testclient import TestClient
+        main._BACKEND_API_KEY = "test-key"
+        r = TestClient(main.app).get("/api/operations", params={"limit": 1}, headers={"X-API-Key": "test-key"})
+        self.assertEqual([e["kind"] for e in r.json()["operations"]], ["audit"])
+        main._pz_jobs.clear()
 
 
 class SiteJobRunnerTests(TempFiles):
