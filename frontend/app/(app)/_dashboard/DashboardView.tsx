@@ -9,7 +9,7 @@ import { API_URL, errorDetail, useSiteJob, type Scope } from "@/lib/jobs";
 import { formatAgo, formatDateTime, formatShortDate, plural } from "@/lib/format";
 import { useOperations, type Operation, type OperationsState } from "@/lib/operations";
 import { compareVersions, isWordPressOutdated, useLatestWordPress } from "@/lib/wordpress";
-import { useRecap, type RecapData } from "@/lib/recap";
+import { isUnusedTheme, useRecap, type RecapData } from "@/lib/recap";
 import { BORDER, GREEN, GREY, INK, MUTED, ORANGE, RED } from "@/lib/ui";
 import { TestControls } from "../../test/TestControls";
 import { CAPTURE_LABEL, type Capture } from "../sites/sitesData";
@@ -327,17 +327,17 @@ function buildToDos(data: RecapData, latestWp: string | null): ToDo[] {
 
   const themes = data.sites_trop_de_themes;
   if (themes.length) {
-    const removable = themes.reduce((n, s) => n + s.themes.filter((t) => !t.is_active && !t.is_parent_of_active).length, 0);
+    const removable = themes.reduce((n, s) => n + s.themes.filter(isUnusedTheme).length, 0);
     rows.push({
       level: "info",
-      title: `${plural(themes.length, "site")} avec trop de thèmes`,
+      title: `${plural(themes.length, "site")} avec des thèmes inutilisés`,
       detail:
         themes.length === 1
           ? `${themes[0].client} · ${themes[0].themes_count} thèmes installés, ${removable} supprimable${removable > 1 ? "s" : ""}`
           : `${removable} thèmes supprimables`,
       where: themes.length === 1 ? "Fiche du site" : "Sites, filtré",
       action: "Nettoyer",
-      href: sitesLink("trop-de-themes", themes.length === 1 ? themes[0].url : undefined),
+      href: sitesLink("themes-inutilises", themes.length === 1 ? themes[0].url : undefined),
     });
   }
 

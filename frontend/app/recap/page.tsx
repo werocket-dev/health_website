@@ -12,7 +12,7 @@ const LEGACY_HASH: Record<string, string> = {
   gestion: "/plugins?onglet=activer",
   suppression: "/plugins?onglet=supprimer",
   ajout: "/plugins?onglet=installer",
-  themes: "/sites?filtre=trop-de-themes",
+  themes: "/sites?filtre=themes-inutilises",
 };
 
 export default function RecapPage() {

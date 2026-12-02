@@ -837,6 +837,17 @@ class IaSanteTests(unittest.TestCase):
         self.assertEqual((sante["a_corriger"][0]["pire_capture"], sante["a_corriger"][0]["pire_score"]), ("mobile", 12))
         self.assertEqual((sante["sans_score"], sante["erreur_http"]), (1, 1))
 
+    def test_themes_inutilises(self):
+        theme = lambda slug, **kw: {"slug": slug, "name": slug, "version": "1", "is_active": False, "is_parent_of_active": False, **kw}
+        recap = self.main._compute_recap_from_results([
+            # 3 thèmes dont 2 inutilisés : signalé, même sans dépasser 3 thèmes.
+            {"client": "A", "url": "a", "themes": [theme("enfant", is_active=True), theme("t1"), theme("t2")]},
+            # Thème enfant actif et son parent : rien à supprimer.
+            {"client": "B", "url": "b", "themes": [theme("enfant", is_active=True), theme("parent", is_parent_of_active=True)]},
+            {"client": "C", "url": "c", "themes": [theme("actif", is_active=True), theme("t1")]},
+        ])
+        self.assertEqual([s["client"] for s in recap["sites_trop_de_themes"]], ["A", "C"])  # le plus à nettoyer d'abord
+
     def test_le_recap_expose_la_sante_et_les_versions_wordpress(self):
         recap = self.main._compute_recap_from_results([
             self.site("a", 30, wp_version="6.8.1"),

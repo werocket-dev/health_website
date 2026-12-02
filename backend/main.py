@@ -230,6 +230,10 @@ def _parse_plugin_updates(mises_a_jour: str) -> list[dict]:
         })
     return entries
 
+def _is_unused_theme(theme: dict) -> bool:
+    """Thème supprimable : ni le thème actif, ni le parent du thème actif."""
+    return not theme.get("is_active") and not theme.get("is_parent_of_active")
+
 def _is_http_error(d: dict) -> bool:
     status = d.get("http_status")
     return isinstance(status, int) and status >= 400
@@ -368,16 +372,17 @@ def _compute_recap_from_results(data: list[dict]) -> dict:
         if lic and lic.get("valid") is not True
     ]
 
-    # Sites accumulant des thèmes WordPress inutilisés (> 3) — candidats pour
-    # la fonctionnalité de suppression de thèmes déjà en place.
+    # Sites avec au moins un thème inutilisé (ni actif, ni parent du thème actif) : à supprimer depuis
+    # la fiche du site. Le nombre de thèmes installés ne compte pas (un thème enfant et son parent, c'est 2).
+    # Clé historique « sites_trop_de_themes » gardée : le récap de secours PocketBase la renvoie aussi.
     sites_trop_de_themes = sorted(
         (
             {"client": d.get("client"), "url": d.get("url"), "themes_count": len(themes), "themes": themes}
             for d in data
             for themes in [d.get("themes") or []]
-            if len(themes) > 3
+            if any(_is_unused_theme(t) for t in themes)
         ),
-        key=lambda s: s["themes_count"],
+        key=lambda s: sum(_is_unused_theme(t) for t in s["themes"]),
         reverse=True,
     )
 

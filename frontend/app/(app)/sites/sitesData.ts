@@ -1,6 +1,6 @@
 // Données de la page Sites (/api/sites/overview) et règles de filtre, partagées par le tableau et la fiche.
 
-import type { ThemeInfo } from "@/lib/recap";
+import { isUnusedTheme, type ThemeInfo } from "@/lib/recap";
 import { isWordPressOutdated } from "@/lib/wordpress";
 
 export type Capture = "accueil" | "contact" | "mobile";
@@ -56,7 +56,7 @@ export type Filter =
   | "licence"
   | "php-obsolete"
   | "wp-a-mettre-a-jour"
-  | "trop-de-themes";
+  | "themes-inutilises";
 
 export const FILTERS: { id: Filter; label: string }[] = [
   { id: "tous", label: "Tous" },
@@ -67,11 +67,11 @@ export const FILTERS: { id: Filter; label: string }[] = [
   { id: "licence", label: "Licence à vérifier" },
   { id: "php-obsolete", label: "PHP obsolète" },
   { id: "wp-a-mettre-a-jour", label: "WordPress à mettre à jour" },
-  { id: "trop-de-themes", label: "Trop de thèmes" },
+  { id: "themes-inutilises", label: "Thèmes inutilisés" },
 ];
 
-/** Plus de 3 thèmes installés : les inutilisés se suppriment depuis la fiche du site. */
-export const hasTooManyThemes = (s: SiteOverview) => s.themes.length > 3;
+/** Au moins un thème ni actif ni parent du thème actif : il se supprime depuis la fiche du site. */
+export const hasUnusedThemes = (s: SiteOverview) => s.themes.some(isUnusedTheme);
 
 export const isFilter = (value: string | null): value is Filter => FILTERS.some((f) => f.id === value);
 
@@ -106,8 +106,8 @@ export function matchesFilter(s: SiteOverview, filter: Filter, latestWp: string 
       return s.php_obsolete;
     case "wp-a-mettre-a-jour":
       return isWordPressOutdated(s.wp_version, latestWp);
-    case "trop-de-themes":
-      return hasTooManyThemes(s);
+    case "themes-inutilises":
+      return hasUnusedThemes(s);
   }
 }
 

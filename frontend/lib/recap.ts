@@ -44,6 +44,10 @@ export type ThemeInfo = {
   is_parent_of_active: boolean;
 };
 
+/** Thème supprimable : ni le thème actif, ni le parent du thème actif. */
+export const isUnusedTheme = (t: ThemeInfo) => !t.is_active && !t.is_parent_of_active;
+
+/** Site avec au moins un thème inutilisé (clé historique : sites_trop_de_themes). */
 export type TooManyThemesSite = {
   client: string;
   url: string;
