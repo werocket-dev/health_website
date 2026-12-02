@@ -15,7 +15,8 @@ export function compareVersions(a: string, b: string): number {
 
 /** Vrai si la version installée est connue et plus ancienne que la dernière publiée. */
 export function isWordPressOutdated(version: string | null | undefined, latest: string | null): boolean {
-  return !!latest && !!version && version !== "N/A" && compareVersions(version, latest) < 0;
+  // « N/A (Scraping) » et autres valeurs non numériques : version inconnue, pas ancienne.
+  return !!latest && !!version && /^\d+(\.\d+)*$/.test(version) && compareVersions(version, latest) < 0;
 }
 
 /** Dernière version de WordPress publiée (api.wordpress.org), null tant qu'elle est inconnue. */

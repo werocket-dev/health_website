@@ -89,7 +89,7 @@ export function PluginsView({ scope }: { scope: Scope }) {
 
   return (
     <div className="px-8 py-7">
-      <div className="max-w-6xl mx-auto space-y-5">
+      <div className="space-y-5">
         <PageHeading
           title="Plugins"
           subtitle={

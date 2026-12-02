@@ -432,7 +432,8 @@ def _compute_recap_from_results(data: list[dict]) -> dict:
         "wp_versions": [
             {"client": d.get("client"), "url": d.get("url"), "version": d.get("wp_version")}
             for d in data
-            if d.get("wp_version") and d.get("wp_version") != "N/A"
+            # Version réelle seulement : « N/A (Scraping) » veut dire inconnue, pas ancienne.
+            if re.match(r"^\d+(\.\d+)*$", str(d.get("wp_version") or ""))
         ],
         "ia_faible": ia_faible,
         "http_erreur": http_erreur,

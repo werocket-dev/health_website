@@ -30,6 +30,8 @@ const ORANGE = "#B45309";
 const GREEN = "#087A61";
 const BORDER = "rgba(23,25,28,0.08)";
 
+const PER_PAGE = 25;
+
 type Overview = { sites: SiteOverview[]; last_audit_finished_at: string | null };
 
 /** Sites du périmètre, rechargés à la demande ; les données précédentes restent affichées pendant le rechargement. */
@@ -102,6 +104,9 @@ export function SitesView({ scope }: { scope: Scope }) {
   const { data, loading, error } = useOverview(scope, reloadKey);
   const latestWp = useLatestWordPress();
   const [search, setSearch] = useState("");
+  // Page courante, liée au filtre et à la recherche : en changer ramène à la page 1.
+  const listKey = `${filter}|${search}`;
+  const [pageState, setPageState] = useState({ key: listKey, page: 1 });
 
   // Filtre et fiche ouverte dans l'URL : les liens du tableau de bord y mènent directement.
   const setParams = useCallback(
@@ -135,10 +140,14 @@ export function SitesView({ scope }: { scope: Scope }) {
       .sort((a, b) => compareSites(a, b, latestWp));
   }, [sites, filter, search, latestWp]);
   const opened = openUrl ? sites.find((s) => s.url === openUrl) : undefined;
+  const totalPages = Math.max(1, Math.ceil(visible.length / PER_PAGE));
+  const page = Math.min(pageState.key === listKey ? pageState.page : 1, totalPages);
+  const setPage = (next: number) => setPageState({ key: listKey, page: next });
+  const pageSites = visible.slice((page - 1) * PER_PAGE, page * PER_PAGE);
 
   return (
     <div className="px-8 py-7">
-      <div className="max-w-6xl mx-auto space-y-5">
+      <div className="space-y-5">
         <PageHeading
           title="Sites"
           subtitle={
@@ -206,7 +215,7 @@ export function SitesView({ scope }: { scope: Scope }) {
             </p>
           ) : (
             <ul>
-              {visible.map((s) => {
+              {pageSites.map((s) => {
                 const wpOld = isWordPressOutdated(s.wp_version, latestWp);
                 const breakdance = s.licenses.breakdance;
                 return (
@@ -263,6 +272,30 @@ export function SitesView({ scope }: { scope: Scope }) {
             </ul>
           )}
         </div>
+
+        {visible.length > PER_PAGE && (
+          <div className="flex items-center justify-between gap-4 text-sm">
+            <span style={{ color: MUTED }}>
+              {(page - 1) * PER_PAGE + 1}–{Math.min(page * PER_PAGE, visible.length)} sur {visible.length} sites · page {page} / {totalPages}
+            </span>
+            <div className="flex gap-2">
+              {[
+                { label: "← Précédent", target: page - 1, disabled: page <= 1 },
+                { label: "Suivant →", target: page + 1, disabled: page >= totalPages },
+              ].map((b) => (
+                <button
+                  key={b.label}
+                  onClick={() => setPage(b.target)}
+                  disabled={b.disabled}
+                  className="px-3 py-1.5 rounded-lg text-xs font-medium border cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                  style={{ background: "#FFFFFF", borderColor: BORDER, color: INK }}
+                >
+                  {b.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
       </div>
 
       {opened && <SiteDrawer key={opened.url} site={opened} scope={scope} latestWp={latestWp} onClose={closeDrawer} onChanged={reload} />}

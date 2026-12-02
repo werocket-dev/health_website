@@ -164,14 +164,19 @@ export function DashboardView({ scope }: { scope: Scope }) {
     scope === "test" ? "Échantillon de test" : "Parc",
     data && plural(data.total_sites, "site", "sites"),
     operations?.lastReadAt && `versions relues ${formatAgo(operations.lastReadAt, operations.at)}`,
-    data && (shortDate(data.last_audit_finished_at) ? `dernière analyse IA le ${shortDate(data.last_audit_finished_at)}` : "aucune analyse IA"),
+    data &&
+      (shortDate(data.last_audit_finished_at)
+        ? `dernière analyse IA le ${shortDate(data.last_audit_finished_at)}`
+        : hasIaScores(data)
+          ? "date de la dernière analyse IA inconnue"
+          : "aucune analyse IA"),
   ]
     .filter(Boolean)
     .join(" · ");
 
   return (
     <div className="px-8 py-7">
-      <div className="max-w-6xl mx-auto space-y-5">
+      <div className="space-y-5">
         <div className="flex flex-wrap items-center gap-4">
           <div className="flex-1 min-w-0">
             <h1 className="text-[26px] font-bold leading-tight" style={{ color: INK }}>
@@ -249,6 +254,10 @@ export function DashboardView({ scope }: { scope: Scope }) {
     </div>
   );
 }
+
+/** Des scores IA existent (même si la date du dernier audit n'a pas été enregistrée). */
+const hasIaScores = (data: RecapData) =>
+  !!data.ia_sante && data.ia_sante.a_corriger.length + data.ia_sante.a_verifier.length + data.ia_sante.ok > 0;
 
 type Level = "urgent" | "surveiller" | "info";
 const LEVEL: Record<Level, { label: string; color: string }> = {
@@ -476,7 +485,7 @@ function IaCard({ data }: { data: RecapData }) {
         Santé visuelle (IA)
       </h2>
       <p className="text-xs mt-0.5" style={{ color: MUTED }}>
-        {date ? `Analyse du ${date}` : "Aucune analyse"} · le plus mauvais des 3 scores
+        {date ? `Analyse du ${date}` : scored > 0 ? "Date d'analyse inconnue" : "Aucune analyse"} · le plus mauvais des 3 scores
       </p>
 
       {scored > 0 && (
