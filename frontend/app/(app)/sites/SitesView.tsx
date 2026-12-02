@@ -1,12 +1,13 @@
 "use client";
 
-import axios from "axios";
-import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { Icon } from "@/components/layout/icons";
 import { PageHeading } from "@/components/layout/AppShell";
 import { type Scope } from "@/lib/jobs";
-import { formatDateTime } from "@/lib/format";
+import { formatDateTime, plural } from "@/lib/format";
+import { useScopedFetch } from "@/lib/scopedFetch";
+import { BORDER, GREEN, GREY, INK, MUTED, ORANGE, RED, iaClasseColor } from "@/lib/ui";
+import { useUrlParams } from "@/lib/url";
 import { isWordPressOutdated, useLatestWordPress } from "@/lib/wordpress";
 import { SiteDrawer } from "./SiteDrawer";
 import {
@@ -14,7 +15,6 @@ import {
   FILTERS,
   compareSites,
   domainOf,
-  iaColor,
   isFilter,
   isHttpError,
   matchesFilter,
@@ -22,38 +22,9 @@ import {
   type SiteOverview,
 } from "./sitesData";
 
-const API_URL = "/api/backend";
-const INK = "var(--color-ink)";
-const MUTED = "#5C636B";
-const RED = "#DC2626";
-const ORANGE = "#B45309";
-const GREEN = "#087A61";
-const BORDER = "rgba(23,25,28,0.08)";
-
 const PER_PAGE = 25;
 
 type Overview = { sites: SiteOverview[]; last_audit_finished_at: string | null };
-
-/** Sites du périmètre, rechargés à la demande ; les données précédentes restent affichées pendant le rechargement. */
-function useOverview(scope: Scope, reloadKey: number) {
-  const requestKey = `${scope}:${reloadKey}`;
-  const [loaded, setLoaded] = useState<{ key: string; data: Overview | null; error: string | null }>({ key: "", data: null, error: null });
-  useEffect(() => {
-    let cancelled = false;
-    axios
-      .get<Overview>(`${API_URL}/sites/overview`, { params: { scope } })
-      .then(({ data }) => {
-        if (!cancelled) setLoaded({ key: requestKey, data, error: null });
-      })
-      .catch(() => {
-        if (!cancelled) setLoaded((prev) => ({ key: requestKey, data: prev.data, error: "Impossible de charger les sites (souci réseau passager ?)." }));
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [requestKey, scope]);
-  return { data: loaded.data, loading: loaded.key !== requestKey, error: loaded.error };
-}
 
 function IaCell({ site }: { site: SiteOverview }) {
   if (isHttpError(site)) {
@@ -71,7 +42,7 @@ function IaCell({ site }: { site: SiteOverview }) {
       </span>
     );
   }
-  const color = iaColor(score);
+  const color = iaClasseColor(site.ia.classe);
   return (
     <span className="inline-flex items-center gap-2">
       <span className="px-2 py-0.5 rounded-md text-xs font-bold tabular-nums" style={{ color, background: `${color}14` }}>
@@ -92,39 +63,26 @@ function IaCell({ site }: { site: SiteOverview }) {
 }
 
 export function SitesView({ scope }: { scope: Scope }) {
-  const router = useRouter();
-  const pathname = usePathname();
-  const params = useSearchParams();
+  // Filtre et fiche ouverte dans l'URL : les liens du tableau de bord y mènent directement.
+  const { params, setParams } = useUrlParams();
   const rawFilter = params.get("filtre");
   const filter: Filter = isFilter(rawFilter) ? rawFilter : "tous";
   const openUrl = params.get("site");
 
   const [reloadKey, setReloadKey] = useState(0);
   const reload = useCallback(() => setReloadKey((n) => n + 1), []);
-  const { data, loading, error } = useOverview(scope, reloadKey);
+  const { data, loading, error } = useScopedFetch<Overview>(
+    "/sites/overview",
+    scope,
+    reloadKey,
+    "Impossible de charger les sites (souci réseau passager ?)."
+  );
   const latestWp = useLatestWordPress();
   const [search, setSearch] = useState("");
   // Page courante, liée au filtre et à la recherche : en changer ramène à la page 1.
   const listKey = `${filter}|${search}`;
   const [pageState, setPageState] = useState({ key: listKey, page: 1 });
 
-  // Filtre et fiche ouverte dans l'URL : les liens du tableau de bord y mènent directement.
-  const setParams = useCallback(
-    (next: { filtre?: Filter; site?: string | null }) => {
-      const p = new URLSearchParams(params.toString());
-      if (next.filtre !== undefined) {
-        if (next.filtre === "tous") p.delete("filtre");
-        else p.set("filtre", next.filtre);
-      }
-      if (next.site !== undefined) {
-        if (next.site) p.set("site", next.site);
-        else p.delete("site");
-      }
-      const query = p.toString();
-      router.replace(query ? `${pathname}?${query}` : pathname, { scroll: false });
-    },
-    [params, pathname, router]
-  );
   const closeDrawer = useCallback(() => setParams({ site: null }), [setParams]);
 
   const sites = useMemo(() => data?.sites ?? [], [data]);
@@ -152,7 +110,7 @@ export function SitesView({ scope }: { scope: Scope }) {
           title="Sites"
           subtitle={
             data
-              ? `${sites.length} site${sites.length > 1 ? "s" : ""}${scope === "test" ? " dans l'échantillon" : ""} · dernier audit complet : ${formatDateTime(data.last_audit_finished_at, "aucun")}`
+              ? `${plural(sites.length, "site")}${scope === "test" ? " dans l'échantillon" : ""} · dernier audit complet : ${formatDateTime(data.last_audit_finished_at, "aucun")}`
               : undefined
           }
         />
@@ -164,7 +122,7 @@ export function SitesView({ scope }: { scope: Scope }) {
             return (
               <button
                 key={f.id}
-                onClick={() => setParams({ filtre: f.id })}
+                onClick={() => setParams({ filtre: f.id === "tous" ? null : f.id })}
                 className="px-3 py-1.5 rounded-full text-[13px] font-medium cursor-pointer transition-colors border"
                 style={
                   active
@@ -262,7 +220,7 @@ export function SitesView({ scope }: { scope: Scope }) {
                           <span style={{ color: ORANGE }}>{breakdance.valid === false ? "Inactive" : "À vérifier"}</span>
                         )}
                       </span>
-                      <span style={{ color: "#8A9099" }}>
+                      <span style={{ color: GREY }}>
                         <Icon name="chevronRight" size={16} />
                       </span>
                     </button>

@@ -4,6 +4,7 @@ import axios from "axios";
 import { useEffect, useMemo, useState } from "react";
 import { Card } from "@/components/ui/Card";
 import { JobResults } from "@/components/ui/JobResults";
+import { plural } from "@/lib/format";
 import { useResumeJob, useSiteJob, type Scope } from "@/lib/jobs";
 import { AddPluginTab } from "./AddPluginTab";
 
@@ -71,23 +72,13 @@ const ACTIONS: Record<
   },
 };
 
-const MODES: Record<Mode, { tab: string; color: string; help: string }> = {
-  install: {
-    tab: "Installer / mettre à jour",
-    color: "#087A61",
-    help: "Installe un plugin depuis un zip sur les sites choisis. S'il est déjà présent, il est remplacé et garde son état actif ou inactif.",
-  },
-  state: {
-    tab: "Activer / Désactiver",
-    color: "var(--color-ink)",
-    help:
-      "Chaque site propose l'action inverse de son état : Désactiver s'il est actif, Activer s'il est inactif. La désactivation ne touche pas aux fichiers ; à l'activation, WordPress vérifie les versions minimales de WP et de PHP, et les plugins requis.",
-  },
-  delete: {
-    tab: "Supprimer",
-    color: DANGER,
-    help: "Le plugin est désactivé puis ses fichiers sont effacés. Cette action est irréversible.",
-  },
+/** Aide affichée en tête de chaque mode (l'onglet lui-même est dans la page Plugins). */
+const MODE_HELP: Record<Mode, string> = {
+  install:
+    "Installe un plugin depuis un zip sur les sites choisis. S'il est déjà présent, il est remplacé et garde son état actif ou inactif.",
+  state:
+    "Chaque site propose l'action inverse de son état : Désactiver s'il est actif, Activer s'il est inactif. La désactivation ne touche pas aux fichiers ; à l'activation, WordPress vérifie les versions minimales de WP et de PHP, et les plugins requis.",
+  delete: "Le plugin est désactivé puis ses fichiers sont effacés. Cette action est irréversible.",
 };
 
 /** Action proposée pour un site en mode Activer / Désactiver (null : état inconnu, site lu sans l'agent). */
@@ -99,7 +90,6 @@ const CRITICAL_PLUGINS = ["breakdance", "woocommerce", "elementor", "oxygen", "b
 
 const isCritical = (plugin: InstalledPlugin) => CRITICAL_PLUGINS.includes(plugin.plugin_path.split("/")[0].toLowerCase());
 
-const plural = (n: number, word: string) => `${n} ${word}${n > 1 ? "s" : ""}`;
 
 /**
  * Installer, activer / désactiver ou supprimer un plugin. Le mode est choisi par les onglets de la
@@ -264,7 +254,7 @@ export function ManagePluginTab({
       <div className="space-y-6">
         <Card title="Installer ou mettre à jour un plugin">
           <p className="text-xs" style={mutedText}>
-            {MODES.install.help}
+            {MODE_HELP.install}
           </p>
         </Card>
         <AddPluginTab scope={scope} onInstalled={onChanged} onRunningChange={setInstallRunning} />
@@ -275,7 +265,7 @@ export function ManagePluginTab({
   return (
     <Card title="Plugins installés, par nombre de sites">
       <p className="text-xs mb-3" style={mutedText}>
-        {MODES[mode].help} L&apos;agent WeRocket n&apos;apparaît jamais dans cette liste. L&apos;état actif ou inactif
+        {MODE_HELP[mode]} L&apos;agent WeRocket n&apos;apparaît jamais dans cette liste. L&apos;état actif ou inactif
         n&apos;est connu que pour les sites lus par l&apos;agent : les autres ne peuvent être ni activés ni désactivés.
       </p>
 

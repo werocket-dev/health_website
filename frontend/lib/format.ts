@@ -23,3 +23,12 @@ export function formatAgo(value: string | null | undefined, now = Date.now()): s
   if (hours < 48) return "hier";
   return date.toLocaleDateString("fr-FR", { day: "numeric", month: "short" });
 }
+
+/** « 28 novembre », dans l'heure locale du navigateur (null si la date est absente ou illisible). */
+export function formatShortDate(value: string | null | undefined): string | null {
+  const date = parseUtc(value);
+  return date ? date.toLocaleDateString("fr-FR", { day: "numeric", month: "long" }) : null;
+}
+
+/** « 1 site », « 3 sites » ; `many` pour les pluriels irréguliers (« 2 sites lus »). */
+export const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n > 1 ? many : one}`;

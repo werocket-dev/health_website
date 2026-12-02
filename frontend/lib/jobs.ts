@@ -1,7 +1,7 @@
 import axios from "axios";
 import { useEffect, useRef, useState } from "react";
 
-const API_URL = "/api/backend";
+export const API_URL = "/api/backend";
 
 /** Données affichées : le parc entier, ou l'échantillon de l'onglet Test. */
 export type Scope = "parc" | "test";

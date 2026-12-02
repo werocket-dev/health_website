@@ -50,19 +50,20 @@ def new_capture_path(url: str, capture: str, scope: str) -> str:
 
 def capture_path(url: str, capture: str, scope: str) -> Optional[str]:
     """Chemin de la capture la plus récente du site dans son périmètre, ou None. Le nom vient des
-    résultats, jamais de la requête, et doit rester dans le dossier des captures."""
+    résultats (jamais de la requête) et file_stem n'y laisse ni « / » ni « .. » : il reste dans le dossier."""
     if capture not in _SUFFIX:
         return None
-    directory = os.path.realpath(scope_dir(scope))
-    path = os.path.realpath(os.path.join(directory, capture_filename(url, capture)))
-    if os.path.dirname(path) == directory and os.path.isfile(path):
-        return path
-    return None
+    path = os.path.join(scope_dir(scope), capture_filename(url, capture))
+    return path if os.path.isfile(path) else None
 
 
-def taken_at(path: str) -> Optional[str]:
-    """Heure de la capture (UTC, « YYYY-MM-DD HH:MM:SS »), d'après la date du fichier."""
+def taken_at(url: str, capture: str, scope: str) -> Optional[str]:
+    """Heure de la capture (UTC, « YYYY-MM-DD HH:MM:SS ») d'après la date du fichier, ou None s'il
+    n'existe pas. Un seul appel système : sert à la fois de test d'existence et de date."""
+    if capture not in _SUFFIX:
+        return None
     try:
-        return datetime.fromtimestamp(os.path.getmtime(path), timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+        mtime = os.stat(os.path.join(scope_dir(scope), capture_filename(url, capture))).st_mtime
     except OSError:
         return None
+    return datetime.fromtimestamp(mtime, timezone.utc).strftime("%Y-%m-%d %H:%M:%S")

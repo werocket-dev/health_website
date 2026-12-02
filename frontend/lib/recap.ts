@@ -1,20 +1,13 @@
 "use client";
 
-import axios from "axios";
-import { useEffect, useState } from "react";
 import type { Scope } from "./jobs";
+import { useScopedFetch } from "./scopedFetch";
 
 // Données du récap (/api/recap) : tableau de bord et rubrique Plugins, avec quelques utilitaires d'affichage.
 
-export const API_URL = "/api/backend";
+export { API_URL } from "./jobs";
 
 export const mutedText = { color: "rgba(23,25,28,0.5)" };
-
-export type IAFaibleSite = {
-  client: string;
-  url: string;
-  scores: Record<string, number>;
-};
 
 export type PluginSite = {
   client: string;
@@ -86,10 +79,7 @@ export type RecapData = {
   total_sites: number;
   /** Absents du récap de secours PocketBase (aucun audit encore lancé). */
   ia_sante?: IaSante;
-  maj_critiques?: number;
-  updates_pending?: number;
   wp_versions?: { client: string; url: string; version: string }[];
-  ia_faible: IAFaibleSite[];
   http_erreur: HttpErrorSite[];
   plugin_frequency: PluginFrequency[];
   php_obsolete: PhpObsoleteSite[];
@@ -116,30 +106,10 @@ export function toggleAllIn(prev: Record<string, Set<string>>, key: string, valu
 
 /** Récap du périmètre, rechargé à la demande. Les données précédentes restent affichées pendant le rechargement. */
 export function useRecap(scope: Scope, reloadKey: number) {
-  const requestKey = `${scope}:${reloadKey}`;
-  const [loaded, setLoaded] = useState<{ key: string; data: RecapData | null; error: string | null }>({
-    key: "",
-    data: null,
-    error: null,
-  });
-  useEffect(() => {
-    let cancelled = false;
-    axios
-      .get<RecapData>(`${API_URL}/recap`, { params: { scope } })
-      .then(({ data }) => {
-        if (!cancelled) setLoaded({ key: requestKey, data, error: null });
-      })
-      .catch(() => {
-        if (cancelled) return;
-        setLoaded((prev) => ({
-          key: requestKey,
-          data: prev.data,
-          error: "Impossible de charger le tableau de bord (souvent un souci réseau passager — réessaie dans quelques secondes).",
-        }));
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [requestKey, scope]);
-  return { data: loaded.data, loading: loaded.key !== requestKey, error: loaded.error };
+  return useScopedFetch<RecapData>(
+    "/recap",
+    scope,
+    reloadKey,
+    "Impossible de charger le tableau de bord (souvent un souci réseau passager — réessaie dans quelques secondes)."
+  );
 }

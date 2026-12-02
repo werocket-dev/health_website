@@ -198,34 +198,6 @@ class CoreUpdateResponse(BaseModel):
     message: str
     version: Optional[str] = None
 
-class SiteResult(BaseModel):
-    """Correspondance avec les données envoyées au Dashboard"""
-    client: str
-    url: str
-    ia_status: Optional[str] = "N/A"
-    ia_score: Optional[int] = 0
-    ia_status_contact: Optional[str] = "N/A"
-    ia_score_contact: Optional[int] = 0
-    ia_status_mobile: Optional[str] = "N/A"
-    ia_score_mobile: Optional[int] = 0
-    wp_version: Optional[str] = "N/A"
-    php_version: Optional[str] = "N/A"
-    theme: Optional[str] = "N/A"
-    builder: Optional[str] = "N/A"
-    updates_count: Optional[int] = 0
-    mises_a_jour: Optional[str] = "Aucune"
-    methode: Optional[str] = "N/A"
-    licenses: Optional[dict] = None
-    themes: Optional[list] = None
-    http_status: Optional[int] = None
-
-class PaginatedResults(BaseModel):
-    items: List[SiteResult]
-    total: int
-    page: int
-    per_page: int
-    total_pages: int
-
 # ============================================================================
 # RÉCAP — calculé depuis results.json (l'audit affiché dans le tableau),
 # jamais depuis tout l'historique PocketBase, pour rester cohérent avec ce
@@ -352,20 +324,6 @@ def _compute_recap_from_results(data: list[dict]) -> dict:
         key=lambda s: (-s["http_status"], s["client"] or ""),
     )
 
-    ia_faible = []
-    for d in data:
-        if _is_http_error(d):
-            continue
-        checks = [
-            ("accueil", d.get("ia_status"), d.get("ia_score")),
-            ("contact", d.get("ia_status_contact"), d.get("ia_score_contact")),
-            ("mobile", d.get("ia_status_mobile"), d.get("ia_score_mobile")),
-        ]
-        faibles = {label: score for label, status, score in checks if status and status != "N/A" and (score or 0) < 70}
-        if faibles:
-            ia_faible.append({"client": d.get("client"), "url": d.get("url"), "scores": faibles})
-    ia_faible.sort(key=lambda s: min(s["scores"].values()))
-
     plugin_agg: dict[str, dict] = {}
     for d in data:
         for p in _parse_plugin_updates(d.get("mises_a_jour") or ""):
@@ -426,8 +384,6 @@ def _compute_recap_from_results(data: list[dict]) -> dict:
     return {
         "total_sites": len(data),
         "ia_sante": _compute_ia_sante(data),
-        "maj_critiques": sum(1 for d in data if "🔴" in (d.get("mises_a_jour") or "")),
-        "updates_pending": sum(d.get("updates_count") or 0 for d in data),
         # Versions WordPress du parc : le front les compare à la dernière version publiée.
         "wp_versions": [
             {"client": d.get("client"), "url": d.get("url"), "version": d.get("wp_version")}
@@ -435,35 +391,12 @@ def _compute_recap_from_results(data: list[dict]) -> dict:
             # Version réelle seulement : « N/A (Scraping) » veut dire inconnue, pas ancienne.
             if re.match(r"^\d+(\.\d+)*$", str(d.get("wp_version") or ""))
         ],
-        "ia_faible": ia_faible,
         "http_erreur": http_erreur,
         "plugin_frequency": plugin_frequency,
         "php_obsolete": php_obsolete,
         "methode_counts": methode_counts,
         "breakdance_licenses_a_verifier": breakdance_licenses_a_verifier,
         "sites_trop_de_themes": sites_trop_de_themes,
-    }
-
-def _compute_stats_from_results(data: list[dict]) -> dict:
-    """Même forme que get_stats_summary() (PocketBase), mais calculée depuis
-    results.json — pour que les pastilles de filtres IA/MAJ du tableau
-    reflètent le dernier audit affiché, pas tout l'historique du parc."""
-    total_sites = len(data)
-    ia_ok = sum(1 for d in data if d.get("ia_status") == "OK")
-    ia_attention = sum(1 for d in data if d.get("ia_status") == "ATTENTION")
-    ia_alerte = sum(1 for d in data if d.get("ia_status") == "ALERTE")
-    total_updates = sum(d.get("updates_count") or 0 for d in data)
-    scans_agent = sum(1 for d in data if d.get("methode") == "Agent")
-
-    avec_maj = sum(1 for d in data if (d.get("updates_count") or 0) > 0)
-    critiques = sum(1 for d in data if "🔴" in (d.get("mises_a_jour") or ""))
-    a_jour = sum(1 for d in data if (d.get("updates_count") or 0) == 0)
-
-    return {
-        "total_sites": total_sites,
-        "ia_status": {"ok": ia_ok, "attention": ia_attention, "alerte": ia_alerte},
-        "maj_status": {"toutes": total_sites, "avec_maj": avec_maj, "critiques": critiques, "a_jour": a_jour},
-        "kpis": {"updates_pending": total_updates, "agent_coverage": scans_agent},
     }
 
 # ============================================================================
@@ -559,78 +492,6 @@ async def sync_notion(background_tasks: BackgroundTasks):
         "reactivated": result.get("reactivated", []),
         "audit_started": audit_started,
     }
-
-@app.get("/api/results", response_model=PaginatedResults, dependencies=[Depends(require_api_key)])
-async def get_results(
-    request: Request,
-    page: int = Query(1, ge=1),
-    per_page: int = Query(25, ge=1, le=200),
-    search: str = "",
-    ia_status: str = "",
-    maj: str = "",
-    scope: str = "parc",
-):
-    print(
-        f"[audit] /api/results from {request.client.host} origin={request.headers.get('origin')} "
-        f"scope={scope} page={page} search={search!r} ia_status={ia_status!r} maj={maj!r}"
-    )
-    results_file = _results_files(scope)[0]
-
-    # Priorité : fichier JSON local (indépendant de la DB). Le scope test n'a que son fichier :
-    # jamais de repli sur PocketBase (qui montrerait le parc).
-    if scope == "test" or os.path.exists(results_file):
-        try:
-            if scope == "test":
-                data = _read_entries(results_file)
-            else:
-                with open(results_file, "r", encoding="utf-8") as f:
-                    data = json.load(f)
-            # Garde-fou : PHP sérialise un tableau associatif vide en JSON
-            # `[]`, ce que Pydantic (Optional[dict]) rejette.
-            for entry in data:
-                if not isinstance(entry.get("licenses"), dict):
-                    entry["licenses"] = {}
-
-            if search:
-                needle = search.strip().lower()
-                data = [
-                    d for d in data
-                    if needle in (d.get("client") or "").lower() or needle in (d.get("url") or "").lower()
-                ]
-            if ia_status:
-                data = [d for d in data if d.get("ia_status") == ia_status]
-            if maj == "avec_maj":
-                data = [d for d in data if (d.get("updates_count") or 0) > 0]
-            elif maj == "critiques":
-                data = [d for d in data if "🔴" in (d.get("mises_a_jour") or "")]
-            elif maj == "a_jour":
-                data = [d for d in data if (d.get("updates_count") or 0) == 0]
-
-            total = len(data)
-            total_pages = max(1, -(-total // per_page))  # ceil division
-            start = (page - 1) * per_page
-            items = data[start:start + per_page]
-
-            return PaginatedResults(
-                items=items, total=total, page=page, per_page=per_page, total_pages=total_pages
-            )
-        except Exception as e:
-            print(f"⚠️  Erreur lecture {os.path.basename(results_file)}: {e}")
-            if scope == "test":
-                return PaginatedResults(items=[], total=0, page=page, per_page=per_page, total_pages=1)
-
-    # Fallback : PocketBase (pagination + filtres natifs, chaque projet porte
-    # déjà son dernier état — pas besoin de dédoublonnage)
-    try:
-        import asyncio
-        return await asyncio.to_thread(
-            call_pb_worker,
-            "get_results_summary",
-            {"page": page, "per_page": per_page, "search": search, "ia_status": ia_status, "maj": maj},
-        )
-    except Exception as e:
-        print(f"❌ Erreur PocketBase : {e}")
-        raise HTTPException(status_code=500, detail=str(e))
 
 @app.post("/api/update-plugin", response_model=PluginUpdateResponse, dependencies=[Depends(require_api_key)])
 async def update_plugin(request: Request, body: PluginUpdateRequest):
@@ -908,13 +769,16 @@ def _site_overview(d: dict, verdicts: dict, scope: str) -> dict:
     scores = _ia_scores(d)
     classe = None if _is_http_error(d) else _ia_classe(scores)
     shots = {}
-    for capture, (_label, status_key, score_key) in zip(captures.CAPTURES, _IA_CAPTURES):
+    for capture, (_label, status_key, _score_key) in zip(captures.CAPTURES, _IA_CAPTURES):
         # Une capture sans statut n'a pas été faite à ce dernier audit : l'ancien fichier serait trompeur.
         if not d.get(status_key) or d.get(status_key) == "N/A":
             continue
-        path = captures.capture_path(d.get("url"), capture, scope)
-        if path:
-            shots[capture] = {"taken_at": captures.taken_at(path), "score": scores.get(capture)}
+        shot_taken_at = captures.taken_at(d.get("url"), capture, scope)
+        if shot_taken_at:
+            score = scores.get(capture)
+            # Classe calculée ici (mêmes seuils que le site) : le front n'a pas à les connaître.
+            shots[capture] = {"taken_at": shot_taken_at, "score": score,
+                              "classe": _ia_classe({capture: score}) if score is not None else None}
     breakdance = (d.get("licenses") or {}).get("breakdance")
     return {
         "client": d.get("client"),
@@ -927,7 +791,8 @@ def _site_overview(d: dict, verdicts: dict, scope: str) -> dict:
             "pire_score": min(scores.values()) if scores else None,
         },
         "captures": shots,
-        "verdict": ia_verdicts.current(d.get("url"), scope, verdicts),
+        "verdict": ia_verdicts.current(d.get("url"), scope, verdicts,
+                                       {c: shot["taken_at"] for c, shot in shots.items()}),
         "wp_version": d.get("wp_version"),
         "php_version": d.get("php_version"),
         "php_obsolete": is_php_obsolete(d.get("php_version") or ""),
@@ -1291,17 +1156,16 @@ async def _start_plugin_action(request: Request, kind: str, body: PluginActionRe
     label = f"{_PLUGIN_ACTIONS[kind]['label']} {body.plugin_path}"
     print(f"[audit] /api/plugins/{kind} from {request.client.host} plugin={body.plugin_path} sites={len(urls)}")
     job_id = _start_site_job(kind, body.plugin_path, urls, _plugin_action(kind, body.plugin_path), label,
-                             refresh_after=not _refreshes_itself(kind), title=_plugin_display_name(body.plugin_path),
+                             refresh_after=not _refreshes_itself(kind), title=_plugin_display_name(body.plugin_path, body.scope),
                              scope=body.scope)
     return {"job_id": job_id}
 
-def _plugin_display_name(plugin_path: str) -> str:
-    """Nom du plugin tel que WordPress l'affiche (lu dans les derniers résultats), sinon son dossier."""
-    for results_file in (RESULTS_FILE, _results_files("test")[0]):
-        for d in _read_entries(results_file):
-            for p in d.get("plugins_installed") or []:
-                if p.get("path") == plugin_path and p.get("name"):
-                    return p["name"]
+def _plugin_display_name(plugin_path: str, scope: str) -> str:
+    """Nom du plugin tel que WordPress l'affiche (lu dans les résultats du périmètre), sinon son dossier."""
+    for d in _read_entries(_results_files(scope)[0]):
+        for p in d.get("plugins_installed") or []:
+            if p.get("path") == plugin_path and p.get("name"):
+                return p["name"]
     return plugin_path.split("/")[0]
 
 @app.post("/api/plugins/delete", dependencies=[Depends(require_api_key)])
@@ -1366,42 +1230,17 @@ def list_operations(limit: int = Query(8, ge=1, le=50), scope: str = "parc"):
     """Dernières opérations terminées (audits, actualisations, installations…), la plus récente d'abord,
     et l'heure de la dernière lecture réussie des sites du périmètre (relecture ou audit)."""
     _results_files(scope)  # valide le scope
+    entries = operations_log.read(operations_log.MAX_ENTRIES)
     last_read = next(
-        (e for e in operations_log.read(operations_log.MAX_ENTRIES)
+        (e for e in entries
          if e.get("kind") in ("refresh", "audit") and e.get("status") == "done" and (e.get("scope") or "parc") == scope),
         None,
     )
-    return {"operations": operations_log.read(limit), "last_read_at": last_read and last_read.get("finished_at")}
+    return {"operations": entries[:limit], "last_read_at": last_read and last_read.get("finished_at")}
 
 @app.get("/api/progress", dependencies=[Depends(require_api_key)])
 async def get_progress():
     return {k: v for k, v in _audit_progress.items() if not k.startswith("_")}
-
-@app.get("/api/stats", dependencies=[Depends(require_api_key)])
-async def get_stats(scope: str = "parc"):
-    """
-    Statistiques pour les pastilles de filtres IA/MAJ du dashboard — calculées
-    depuis results.json (comme /api/results et /api/recap), pour rester
-    cohérentes avec le dernier audit affiché plutôt qu'avec tout l'historique
-    PocketBase. Fallback PocketBase uniquement si aucun audit n'a encore été lancé
-    (jamais pour scope=test : l'échantillon vide donne des compteurs à zéro).
-    """
-    results_file = _results_files(scope)[0]
-    if scope == "test":
-        return _compute_stats_from_results(_read_entries(results_file))
-    if os.path.exists(results_file):
-        try:
-            with open(results_file, "r", encoding="utf-8") as f:
-                data = json.load(f)
-            return _compute_stats_from_results(data)
-        except Exception as e:
-            print(f"⚠️  Erreur lecture results.json pour /api/stats: {e}")
-
-    try:
-        import asyncio
-        return await asyncio.to_thread(call_pb_worker, "get_stats_summary")
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
 
 def _read_last_audit_finished_at(path: str = LAST_AUDIT_FILE) -> Optional[str]:
     """Horodatage (UTC) de fin du dernier audit, écrit par run_audit() à côté
@@ -1415,14 +1254,14 @@ def _read_last_audit_finished_at(path: str = LAST_AUDIT_FILE) -> Optional[str]:
         return None
 
 @app.get("/api/recap", dependencies=[Depends(require_api_key)])
-async def get_recap(scope: str = "parc"):
+def get_recap(scope: str = "parc"):
     """
-    Vue d'ensemble de l'audit actuel (sites à IA faible, fréquence des MAJ
-    par plugin, PHP obsolète, répartition Agent/Scraping) — calculée depuis
-    results.json, exactement comme /api/results, pour rester cohérente avec
-    ce qui est affiché dans le tableau. Fallback PocketBase (vue du parc
+    Vue d'ensemble de l'audit actuel (santé visuelle, fréquence des MAJ par plugin, PHP
+    obsolète, répartition Agent/Scraping…) pour le tableau de bord et la rubrique Plugins —
+    calculée depuis results.json, comme la page Sites. Fallback PocketBase (vue du parc
     entier) uniquement si aucun audit n'a encore été lancé. Avec scope=test : l'échantillon
     de l'onglet Test (vide tant qu'aucun test n'a tourné, jamais de repli sur le parc).
+    Synchrone (pool de threads) : la lecture du fichier ne bloque pas les jobs en cours.
     """
     results_file, last_audit_file = _results_files(scope)
     if scope == "test":
@@ -1441,8 +1280,7 @@ async def get_recap(scope: str = "parc"):
             print(f"⚠️  Erreur lecture results.json pour /api/recap: {e}")
 
     try:
-        import asyncio
-        recap = await asyncio.to_thread(call_pb_worker, "get_recap_summary", timeout=60)
+        recap = call_pb_worker("get_recap_summary", timeout=60)
         recap["last_audit_finished_at"] = _read_last_audit_finished_at()
         return recap
     except Exception as e:

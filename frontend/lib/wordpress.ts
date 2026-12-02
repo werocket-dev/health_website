@@ -19,14 +19,32 @@ export function isWordPressOutdated(version: string | null | undefined, latest: 
   return !!latest && !!version && /^\d+(\.\d+)*$/.test(version) && compareVersions(version, latest) < 0;
 }
 
+// Une seule requête à api.wordpress.org par chargement de l'application, partagée par les pages ;
+// en cas d'échec, la suivante réessaie.
+let latestRequest: Promise<string | null> | null = null;
+
+function fetchLatestWordPress(): Promise<string | null> {
+  latestRequest ??= fetch("https://api.wordpress.org/core/version-check/1.7/")
+    .then((r) => r.json())
+    .then((d) => (d?.offers?.[0]?.version as string | undefined) ?? null)
+    .catch(() => {
+      latestRequest = null;
+      return null;
+    });
+  return latestRequest;
+}
+
 /** Dernière version de WordPress publiée (api.wordpress.org), null tant qu'elle est inconnue. */
 export function useLatestWordPress(): string | null {
   const [latest, setLatest] = useState<string | null>(null);
   useEffect(() => {
-    fetch("https://api.wordpress.org/core/version-check/1.7/")
-      .then((r) => r.json())
-      .then((d) => setLatest(d?.offers?.[0]?.version ?? null))
-      .catch(() => {});
+    let cancelled = false;
+    fetchLatestWordPress().then((version) => {
+      if (!cancelled) setLatest(version);
+    });
+    return () => {
+      cancelled = true;
+    };
   }, []);
   return latest;
 }

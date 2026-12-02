@@ -42,16 +42,18 @@ def read_all(path: Optional[str] = None) -> dict:
 
 def _captures_taken_at(url: str, scope: str, captures: list[str]) -> dict:
     """Heure de prise des captures du site (None pour une capture absente)."""
-    return {c: (taken_at(p) if (p := capture_path(url, c, scope)) else None) for c in captures}
+    return {c: taken_at(url, c, scope) for c in captures}
 
 
-def current(url: str, scope: str, verdicts: Optional[dict] = None) -> Optional[dict]:
-    """Verdict du site s'il porte encore sur les captures affichées (None sinon, ou s'il n'existe pas)."""
+def current(url: str, scope: str, verdicts: Optional[dict] = None, shots_taken_at: Optional[dict] = None) -> Optional[dict]:
+    """Verdict du site s'il porte encore sur les captures affichées (None sinon, ou s'il n'existe pas).
+    `shots_taken_at` : heures des captures déjà lues par l'appelant, pour ne pas relire les fichiers."""
     entry = (verdicts if verdicts is not None else read_all()).get(_key(scope, url))
     if not entry:
         return None
     judged = entry.get("captures_taken_at") or {}
-    if not judged or _captures_taken_at(url, scope, list(judged)) != judged:
+    now = {c: shots_taken_at.get(c) for c in judged} if shots_taken_at is not None else _captures_taken_at(url, scope, list(judged))
+    if not judged or now != judged:
         return None  # captures refaites depuis le verdict
     return entry
 

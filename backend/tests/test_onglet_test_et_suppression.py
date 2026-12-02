@@ -676,6 +676,7 @@ class ApiTests(TempFiles):
             self.assertEqual((job["kind"], job["slug"], list(job["sites"])), (kind, "akismet/akismet.php", ["https://a.fr"]))
 
     def test_suppression_demarre_un_job(self):
+        self.write(self.test, self.read(self.parc))  # le site fait aussi partie de l'échantillon
         r = self.post("/api/plugins/delete", {"plugin_path": "akismet/akismet.php", "urls": ["https://a.fr", "https://a.fr"],
                                               "scope": "test"})
         self.assertEqual(r.status_code, 200, r.text)
@@ -769,7 +770,8 @@ class ApiTests(TempFiles):
 
 
 class ResultsScopeTests(TempFiles):
-    """La page Sites suit le sélecteur Parc / Test : /api/results et /api/stats lisent le bon fichier."""
+    """Pages Sites et tableau de bord suivent le sélecteur Parc / Test : /api/sites/overview et /api/recap
+    lisent le bon fichier, sans repli sur PocketBase pour l'échantillon."""
 
     def setUp(self):
         super().setUp()
@@ -790,19 +792,19 @@ class ResultsScopeTests(TempFiles):
     def test_scope_test_lit_l_echantillon(self):
         self.write(self.parc, [{"url": "https://a.fr", "client": "A", "ia_status": "OK"}])
         self.write(self.test, [{"url": "https://b.fr", "client": "B", "ia_status": "ALERTE"}])
-        self.assertEqual([i["url"] for i in self.get("/api/results").json()["items"]], ["https://a.fr"])
-        self.assertEqual([i["url"] for i in self.get("/api/results", scope="test").json()["items"]], ["https://b.fr"])
-        self.assertEqual(self.get("/api/stats", scope="test").json()["ia_status"]["alerte"], 1)
-        self.assertEqual(self.get("/api/stats").json()["ia_status"]["ok"], 1)
+        self.assertEqual([s["url"] for s in self.get("/api/sites/overview").json()["sites"]], ["https://a.fr"])
+        self.assertEqual([s["url"] for s in self.get("/api/sites/overview", scope="test").json()["sites"]], ["https://b.fr"])
+        self.assertEqual(self.get("/api/recap", scope="test").json()["total_sites"], 1)
+        self.assertEqual(self.get("/api/recap").json()["total_sites"], 1)
 
     def test_scope_test_vide_sans_repli_sur_pocketbase(self):
         # call_pb_worker lève une erreur dans ApiTests : un repli ferait échouer le test.
-        self.assertEqual(self.get("/api/results", scope="test").json()["total"], 0)
-        self.assertEqual(self.get("/api/stats", scope="test").json()["total_sites"], 0)
+        self.assertEqual(self.get("/api/sites/overview", scope="test").json()["sites"], [])
+        self.assertEqual(self.get("/api/recap", scope="test").json()["total_sites"], 0)
 
     def test_scope_invalide(self):
-        self.assertEqual(self.get("/api/results", scope="x").status_code, 400)
-        self.assertEqual(self.get("/api/stats", scope="x").status_code, 400)
+        for path in ("/api/sites/overview", "/api/recap", "/api/operations"):
+            self.assertEqual(self.get(path, scope="x").status_code, 400, path)
 
 
 class IaSanteTests(unittest.TestCase):
@@ -835,13 +837,14 @@ class IaSanteTests(unittest.TestCase):
         self.assertEqual((sante["a_corriger"][0]["pire_capture"], sante["a_corriger"][0]["pire_score"]), ("mobile", 12))
         self.assertEqual((sante["sans_score"], sante["erreur_http"]), (1, 1))
 
-    def test_le_recap_expose_la_sante_et_les_maj(self):
+    def test_le_recap_expose_la_sante_et_les_versions_wordpress(self):
         recap = self.main._compute_recap_from_results([
-            self.site("a", 30, updates_count=2, mises_a_jour="x||🔴 X (1 → 2) - CRITIQUE: faille"),
-            self.site("b", 90, updates_count=1),
+            self.site("a", 30, wp_version="6.8.1"),
+            self.site("b", 90, wp_version="N/A (Scraping)"),
         ])
         self.assertEqual(len(recap["ia_sante"]["a_corriger"]), 1)
-        self.assertEqual((recap["maj_critiques"], recap["updates_pending"]), (1, 3))
+        # Version inconnue (scraping) : pas dans la liste comparée à la dernière version publiée.
+        self.assertEqual([s["version"] for s in recap["wp_versions"]], ["6.8.1"])
 
 
 class OperationsLogTests(TempFiles):
@@ -909,10 +912,11 @@ class OperationsLogTests(TempFiles):
     def test_nom_lisible_du_plugin(self):
         import main
         self.write(self.parc, [{"url": "https://a.fr", "plugins_installed": [{"path": "metricool/metricool.php", "name": "Metricool"}]}])
-        self.patch(main, "RESULTS_FILE", self.parc)
-        self.patch(main, "scope_files", lambda scope: (self.test, self.test_last))
-        self.assertEqual(main._plugin_display_name("metricool/metricool.php"), "Metricool")
-        self.assertEqual(main._plugin_display_name("inconnu/inconnu.php"), "inconnu")
+        self.patch(main, "scope_files", lambda scope: (self.parc if scope == "parc" else self.test, self.parc_last))
+        self.assertEqual(main._plugin_display_name("metricool/metricool.php", "parc"), "Metricool")
+        self.assertEqual(main._plugin_display_name("inconnu/inconnu.php", "parc"), "inconnu")
+        # Cherché dans le périmètre de la demande seulement.
+        self.assertEqual(main._plugin_display_name("metricool/metricool.php", "test"), "metricool")
 
 
 class SitesPageTests(TempFiles):
@@ -975,6 +979,7 @@ class SitesPageTests(TempFiles):
                                       "pire_capture": "contact", "pire_score": 31})
         # La capture mobile existe sur le disque mais n'a pas été faite à ce dernier audit : pas proposée.
         self.assertEqual(sorted(site["captures"]), ["accueil", "contact"])
+        self.assertEqual((site["captures"]["accueil"]["classe"], site["captures"]["contact"]["classe"]), ("ok", "a_corriger"))
         self.assertTrue(site["php_obsolete"] and site["licence_a_verifier"] and site["maj_critique"])
         self.assertEqual(site["updates"][0], {"slug": "akismet", "name": "Akismet", "risk": "CRITIQUE",
                                               "versions": "5.0 → 5.3", "message": "faille XSS", "updatable": True})

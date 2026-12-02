@@ -1,5 +1,6 @@
 // Données de la page Sites (/api/sites/overview) et règles de filtre, partagées par le tableau et la fiche.
 
+import type { ThemeInfo } from "@/lib/recap";
 import { isWordPressOutdated } from "@/lib/wordpress";
 
 export type Capture = "accueil" | "contact" | "mobile";
@@ -19,8 +20,6 @@ export type PluginUpdate = {
 
 export type LicenseInfo = { valid: boolean | null; status?: string; expires?: string; plugin_version?: string };
 
-export type ThemeInfo = { slug: string; name: string; version: string; is_active: boolean; is_parent_of_active: boolean };
-
 export type IaVerdict = { verdict: "broken" | "healthy"; decided_at: string; flagged: Capture[] };
 
 export type SiteOverview = {
@@ -28,7 +27,8 @@ export type SiteOverview = {
   url: string;
   http_status: number | null;
   ia: { classe: IaClasse; scores: Partial<Record<Capture, number>>; pire_capture: Capture | null; pire_score: number | null };
-  captures: Partial<Record<Capture, { taken_at: string | null; score: number | null }>>;
+  /** Captures faites au dernier audit, avec leur score et leur classe (seuils appliqués par le backend). */
+  captures: Partial<Record<Capture, { taken_at: string | null; score: number | null; classe: IaClasse }>>;
   verdict: IaVerdict | null;
   wp_version: string | null;
   php_version: string | null;
@@ -46,10 +46,6 @@ export type SiteOverview = {
 };
 
 export const isHttpError = (s: SiteOverview) => typeof s.http_status === "number" && s.http_status >= 400;
-
-/** Seuils du modèle, sur le pire des 3 scores : > 70 OK, > 50 à vérifier, sinon à corriger. */
-export const iaColor = (score: number | null | undefined) =>
-  score == null ? "#8A9099" : score > 70 ? "#087A61" : score > 50 ? "#B45309" : "#DC2626";
 
 export type Filter =
   | "tous"

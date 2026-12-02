@@ -1,18 +1,15 @@
 "use client";
 
-import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useState } from "react";
 import { PageHeading } from "@/components/layout/AppShell";
 import type { Scope } from "@/lib/jobs";
 import { useRecap } from "@/lib/recap";
+import { INK, MUTED, RED } from "@/lib/ui";
+import { useUrlParams } from "@/lib/url";
 import { BreakdanceLicenseModal, useBreakdanceInstall } from "./BreakdanceInstall";
 import { BreakdanceTab } from "./BreakdanceTab";
 import { ManagePluginTab, type Mode } from "./ManagePluginTab";
 import { RISK_FILTERS, UpdatePluginsTab, type RiskFilter } from "./UpdatePluginsTab";
-
-const INK = "var(--color-ink)";
-const MUTED = "#5C636B";
-const RED = "#DC2626";
 
 type Tab = "mises-a-jour" | "installer" | "activer" | "supprimer" | "licences";
 
@@ -30,19 +27,9 @@ const MODE_TAB: Record<Mode, Tab> = { install: "installer", state: "activer", de
 // Risque dans l'URL sans accent ni majuscule (?risque=eleve).
 const RISK_PARAM: Record<RiskFilter, string> = { tous: "", CRITIQUE: "critique", "ÉLEVÉ": "eleve", MOYEN: "moyen", FAIBLE: "faible" };
 
-// Anciennes adresses du récap (#plugins, #gestion…) : redirigées vers l'onglet correspondant.
-const LEGACY_HASH: Record<string, string> = {
-  plugins: "?onglet=mises-a-jour",
-  breakdance: "?onglet=licences",
-  gestion: "?onglet=activer",
-  suppression: "?onglet=supprimer",
-  ajout: "?onglet=installer",
-};
-
 export function PluginsView({ scope }: { scope: Scope }) {
-  const router = useRouter();
-  const pathname = usePathname();
-  const params = useSearchParams();
+  // Onglet et filtre de risque dans l'URL : les liens du tableau de bord y mènent directement.
+  const { params, setParams } = useUrlParams();
   const rawTab = params.get("onglet");
   const tab: Tab = TABS.some((t) => t.id === rawTab) ? (rawTab as Tab) : "mises-a-jour";
   const risk: RiskFilter = RISK_FILTERS.find((r) => r !== "tous" && RISK_PARAM[r] === params.get("risque")) ?? "tous";
@@ -55,29 +42,8 @@ export function PluginsView({ scope }: { scope: Scope }) {
   // Job en cours dans Installer / Activer / Supprimer : on ne change pas d'onglet tant qu'il tourne.
   const [busy, setBusy] = useState(false);
 
-  const go = useCallback(
-    (next: { onglet?: Tab; risque?: RiskFilter }) => {
-      const p = new URLSearchParams(params.toString());
-      if (next.onglet) {
-        if (next.onglet === "mises-a-jour") p.delete("onglet");
-        else p.set("onglet", next.onglet);
-      }
-      if (next.risque) {
-        if (next.risque === "tous") p.delete("risque");
-        else p.set("risque", RISK_PARAM[next.risque]);
-      }
-      const query = p.toString();
-      router.replace(query ? `${pathname}?${query}` : pathname, { scroll: false });
-    },
-    [params, pathname, router]
-  );
-  const onModeChange = useCallback((mode: Mode) => go({ onglet: MODE_TAB[mode] }), [go]);
-
-  useEffect(() => {
-    const hash = window.location.hash.slice(1);
-    if (hash === "themes") router.replace("/sites?filtre=trop-de-themes");
-    else if (LEGACY_HASH[hash]) router.replace(`${pathname}${LEGACY_HASH[hash]}`);
-  }, [pathname, router]);
+  const setTab = useCallback((t: Tab) => setParams({ onglet: t === "mises-a-jour" ? null : t }), [setParams]);
+  const onModeChange = useCallback((mode: Mode) => setTab(MODE_TAB[mode]), [setTab]);
 
   const counts: Partial<Record<Tab, number>> = data
     ? {
@@ -105,7 +71,7 @@ export function PluginsView({ scope }: { scope: Scope }) {
             return (
               <button
                 key={t.id}
-                onClick={() => go({ onglet: t.id })}
+                onClick={() => setTab(t.id)}
                 disabled={busy && !active}
                 aria-current={active ? "page" : undefined}
                 className="-mb-px pb-2.5 pt-1 text-sm cursor-pointer border-b-2 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
@@ -146,7 +112,7 @@ export function PluginsView({ scope }: { scope: Scope }) {
         {data && (
           <>
             <div hidden={tab !== "mises-a-jour"}>
-              <UpdatePluginsTab plugins={data.plugin_frequency} bd={bd} risk={risk} onRiskChange={(r) => go({ risque: r })} />
+              <UpdatePluginsTab plugins={data.plugin_frequency} bd={bd} risk={risk} onRiskChange={(r) => setParams({ risque: r === "tous" ? null : RISK_PARAM[r] })} />
             </div>
             <div hidden={tab !== "licences"}>
               <BreakdanceTab sites={data.breakdance_licenses_a_verifier} bd={bd} />

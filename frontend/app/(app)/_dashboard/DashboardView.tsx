@@ -2,44 +2,27 @@
 
 import axios from "axios";
 import Link from "next/link";
-import { useEffect, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { Icon, type IconName } from "@/components/layout/icons";
-import { errorDetail, useSiteJob, type Scope } from "@/lib/jobs";
-import { formatAgo, formatDateTime, parseUtc } from "@/lib/format";
+import { useAuditProgress } from "@/lib/audit";
+import { API_URL, errorDetail, useSiteJob, type Scope } from "@/lib/jobs";
+import { formatAgo, formatDateTime, formatShortDate, plural } from "@/lib/format";
 import { useOperations, type Operation, type OperationsState } from "@/lib/operations";
 import { compareVersions, isWordPressOutdated, useLatestWordPress } from "@/lib/wordpress";
-import { API_URL, useRecap, type RecapData } from "@/lib/recap";
+import { useRecap, type RecapData } from "@/lib/recap";
+import { BORDER, GREEN, GREY, INK, MUTED, ORANGE, RED } from "@/lib/ui";
 import { TestControls } from "../../test/TestControls";
-
-const INK = "var(--color-ink)";
-const RED = "#DC2626";
-const ORANGE = "#B45309";
-const GREEN = "#087A61";
-const GREY = "#8A9099";
-const MUTED = "#5C636B";
-const BORDER = "rgba(23,25,28,0.08)";
-
-type Progress = { status: "idle" | "running" | "done" | "error"; percent: number; label: string };
-
-const CAPTURE_LABEL: Record<string, string> = { accueil: "Accueil", contact: "Contact", mobile: "Mobile" };
+import { CAPTURE_LABEL, type Capture } from "../sites/sitesData";
 
 /** Lien vers la page Sites filtrée (et, en option, la fiche d'un site ouverte). */
 const sitesLink = (filtre: string, site?: string) =>
   `/sites?filtre=${filtre}${site ? `&site=${encodeURIComponent(site)}` : ""}`;
-
-const plural = (n: number, one: string, many: string) => `${n} ${n > 1 ? many : one}`;
 
 /** « A, B et 3 autres » : quelques noms, pour donner une idée sans tout lister. */
 function someNames(names: (string | null | undefined)[], max = 2): string {
   const clean = Array.from(new Set(names.filter((n): n is string => !!n)));
   if (clean.length <= max) return clean.join(", ");
   return `${clean.slice(0, max).join(", ")} et ${clean.length - max} autre${clean.length - max > 1 ? "s" : ""}`;
-}
-
-/** « 28 novembre » */
-function shortDate(value: string | null | undefined): string | null {
-  const date = parseUtc(value);
-  return date ? date.toLocaleDateString("fr-FR", { day: "numeric", month: "long" }) : null;
 }
 
 function Card({ children, className = "" }: { children: ReactNode; className?: string }) {
@@ -50,43 +33,10 @@ function Card({ children, className = "" }: { children: ReactNode; className?: s
   );
 }
 
-/** Audit complet du parc (captures + IA + versions) : lancement et suivi de /progress, repris s'il tourne déjà. */
-function useFullAudit(onDone: () => void) {
-  const [progress, setProgress] = useState<Progress | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const running = progress?.status === "running";
-
-  useEffect(() => {
-    axios
-      .get<Progress>(`${API_URL}/progress`)
-      .then(({ data }) => data.status === "running" && setProgress(data))
-      .catch(() => {});
-  }, []);
-
-  useEffect(() => {
-    if (!running) return;
-    const interval = setInterval(async () => {
-      try {
-        const { data } = await axios.get<Progress>(`${API_URL}/progress`);
-        if (data.status === "error") {
-          setError(data.label);
-          setProgress(null);
-          onDone();
-          return;
-        }
-        setProgress(data);
-        if (data.status !== "running") {
-          onDone();
-          setTimeout(() => setProgress(null), 3000);
-        }
-      } catch {
-        /* coupure passagère : on réessaie au prochain tick */
-      }
-    }, 2000);
-    return () => clearInterval(interval);
-    // onDone change à chaque rendu ; seul le passage à « running » doit relancer le sondage.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [running]);
+/** Audit complet du parc (captures + IA + versions) : lancement, puis suivi partagé avec l'onglet Test.
+ *  En mode Test, les contrôles de l'échantillon suivent déjà l'audit : rien n'est sondé ici. */
+function useFullAudit(onDone: () => void, enabled: boolean) {
+  const { progress, setProgress, running, error, setError } = useAuditProgress(onDone, { enabled });
 
   const launch = async () => {
     if (running) return;
@@ -148,7 +98,7 @@ export function DashboardView({ scope }: { scope: Scope }) {
   const { data, loading, error } = useRecap(scope, reloadKey);
   const operations = useOperations(scope, 5, reloadKey);
   const latestWp = useLatestWordPress();
-  const audit = useFullAudit(reload);
+  const audit = useFullAudit(reload, scope === "parc");
 
   // « Relire les versions » : plugins, mises à jour, licences, thèmes, versions — sans captures ni IA.
   const refresh = useSiteJob<{ status: string }, "refresh">({
@@ -162,11 +112,11 @@ export function DashboardView({ scope }: { scope: Scope }) {
 
   const subtitle = [
     scope === "test" ? "Échantillon de test" : "Parc",
-    data && plural(data.total_sites, "site", "sites"),
+    data && plural(data.total_sites, "site"),
     operations?.lastReadAt && `versions relues ${formatAgo(operations.lastReadAt, operations.at)}`,
     data &&
-      (shortDate(data.last_audit_finished_at)
-        ? `dernière analyse IA le ${shortDate(data.last_audit_finished_at)}`
+      (formatShortDate(data.last_audit_finished_at)
+        ? `dernière analyse IA le ${formatShortDate(data.last_audit_finished_at)}`
         : hasIaScores(data)
           ? "date de la dernière analyse IA inconnue"
           : "aucune analyse IA"),
@@ -280,7 +230,7 @@ function buildToDos(data: RecapData, latestWp: string | null): ToDo[] {
       level: "urgent",
       title: one ? "1 site semble cassé — score IA à corriger" : `${broken.length} sites semblent cassés — score IA à corriger`,
       detail: one
-        ? `${one.client} · page ${CAPTURE_LABEL[one.pire_capture] ?? one.pire_capture} ${one.pire_score} %`
+        ? `${one.client} · page ${CAPTURE_LABEL[one.pire_capture as Capture] ?? one.pire_capture} ${one.pire_score} %`
         : someNames(broken.map((s) => s.client)),
       where: "Fiche du site, capture",
       action: one ? "Voir la capture" : "Voir les sites",
@@ -291,7 +241,7 @@ function buildToDos(data: RecapData, latestWp: string | null): ToDo[] {
   if (data.http_erreur.length) {
     rows.push({
       level: "urgent",
-      title: `${plural(data.http_erreur.length, "site", "sites")} en erreur HTTP`,
+      title: `${plural(data.http_erreur.length, "site")} en erreur HTTP`,
       detail: someNames(data.http_erreur.map((s) => `${s.client} (${s.http_status})`)),
       where: "Sites, filtré",
       action: "Voir",
@@ -306,7 +256,7 @@ function buildToDos(data: RecapData, latestWp: string | null): ToDo[] {
     rows.push({
       level: "urgent",
       title: `${plural(critical.length, "mise à jour critique", "mises à jour critiques")} de plugins`,
-      detail: `${someNames(critical.map((c) => c.plugin))} sur ${plural(new Set(critical.map((c) => c.url)).size, "site", "sites")}`,
+      detail: `${someNames(critical.map((c) => c.plugin))} sur ${plural(new Set(critical.map((c) => c.url)).size, "site")}`,
       where: "Plugins › Mises à jour",
       action: "Mettre à jour",
       href: "/plugins?risque=critique",
@@ -319,7 +269,7 @@ function buildToDos(data: RecapData, latestWp: string | null): ToDo[] {
     rows.push({
       level: "urgent",
       title: "WordPress à mettre à jour",
-      detail: `${plural(outdatedWp.length, "site", "sites")} en ${versions.slice(0, 3).join(" / ")}${versions.length > 3 ? "…" : ""} → ${latestWp}`,
+      detail: `${plural(outdatedWp.length, "site")} en ${versions.slice(0, 3).join(" / ")}${versions.length > 3 ? "…" : ""} → ${latestWp}`,
       where: "Sites, filtré",
       action: "Mettre à jour",
       href: sitesLink("wp-a-mettre-a-jour"),
@@ -342,7 +292,7 @@ function buildToDos(data: RecapData, latestWp: string | null): ToDo[] {
   if (toCheck.length) {
     rows.push({
       level: "surveiller",
-      title: `${plural(toCheck.length, "site", "sites")} à vérifier — score IA moyen`,
+      title: `${plural(toCheck.length, "site")} à vérifier — score IA moyen`,
       detail: someNames(toCheck.map((s) => s.client)),
       where: "Sites, filtré",
       action: "Voir",
@@ -353,7 +303,7 @@ function buildToDos(data: RecapData, latestWp: string | null): ToDo[] {
   if (data.php_obsolete.length) {
     rows.push({
       level: "surveiller",
-      title: `${plural(data.php_obsolete.length, "site", "sites")} en PHP obsolète`,
+      title: `${plural(data.php_obsolete.length, "site")} en PHP obsolète`,
       detail: someNames(data.php_obsolete.map((s) => `${s.client} (${s.php_version})`)),
       where: "Sites, filtré",
       action: "Voir",
@@ -380,7 +330,7 @@ function buildToDos(data: RecapData, latestWp: string | null): ToDo[] {
     const removable = themes.reduce((n, s) => n + s.themes.filter((t) => !t.is_active && !t.is_parent_of_active).length, 0);
     rows.push({
       level: "info",
-      title: `${plural(themes.length, "site", "sites")} avec trop de thèmes`,
+      title: `${plural(themes.length, "site")} avec trop de thèmes`,
       detail:
         themes.length === 1
           ? `${themes[0].client} · ${themes[0].themes_count} thèmes installés, ${removable} supprimable${removable > 1 ? "s" : ""}`
@@ -457,7 +407,7 @@ function ToDoCard({ data, latestWp }: { data: RecapData; latestWp: string | null
 /** « Santé visuelle (IA) » : répartition sur le plus mauvais des 3 scores (accueil, contact, mobile). */
 function IaCard({ data }: { data: RecapData }) {
   const ia = data.ia_sante;
-  const date = shortDate(data.last_audit_finished_at);
+  const date = formatShortDate(data.last_audit_finished_at);
   if (!ia) {
     return (
       <Card className="p-5">

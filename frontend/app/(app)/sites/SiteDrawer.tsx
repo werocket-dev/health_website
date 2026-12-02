@@ -2,31 +2,24 @@
 
 import axios from "axios";
 import { useEffect, useState, type ReactNode } from "react";
-import { errorDetail, type Scope } from "@/lib/jobs";
+import { API_URL, errorDetail, type Scope } from "@/lib/jobs";
 import { formatDateTime } from "@/lib/format";
+import { BORDER, GREEN, INK, MUTED, ORANGE, RED, iaClasseColor } from "@/lib/ui";
 import { isWordPressOutdated } from "@/lib/wordpress";
 import {
   CAPTURES,
   CAPTURE_LABEL,
   captureUrl,
   domainOf,
-  iaColor,
   isHttpError,
   siteIssues,
   type Capture,
   type SiteOverview,
 } from "./sitesData";
 
-const API_URL = "/api/backend";
-const INK = "var(--color-ink)";
-const MUTED = "#5C636B";
-const RED = "#DC2626";
-const GREEN = "#087A61";
-const BORDER = "rgba(23,25,28,0.08)";
-
 type ActionState = { status: "loading" | "success" | "error"; message?: string };
 
-const RISK_COLOR: Record<string, string> = { CRITIQUE: RED, "ÉLEVÉ": "#C2410C", MOYEN: "#B45309", FAIBLE: GREEN };
+const RISK_COLOR: Record<string, string> = { CRITIQUE: RED, "ÉLEVÉ": "#C2410C", MOYEN: ORANGE, FAIBLE: GREEN };
 
 function Section({ title, aside, children }: { title: string; aside?: ReactNode; children: ReactNode }) {
   return (
@@ -150,7 +143,7 @@ export function SiteDrawer({
                   <span
                     key={i.label}
                     className="px-2 py-0.5 rounded-full text-[11px] font-semibold"
-                    style={i.level === 0 ? { background: "rgba(220,38,38,0.08)", color: RED } : { background: "rgba(180,83,9,0.08)", color: "#B45309" }}
+                    style={i.level === 0 ? { background: "rgba(220,38,38,0.08)", color: RED } : { background: "rgba(180,83,9,0.08)", color: ORANGE }}
                   >
                     {i.label}
                   </span>
@@ -194,8 +187,8 @@ export function SiteDrawer({
                     </div>
                   );
                 }
-                const color = iaColor(shot.score);
-                const problem = shot.score != null && shot.score <= 70;
+                const color = iaClasseColor(shot.classe);
+                const problem = shot.classe === "a_corriger" || shot.classe === "a_verifier";
                 return (
                   <button key={c} onClick={() => setZoom(c)} className="text-left cursor-zoom-in group">
                     <div
@@ -282,7 +275,7 @@ export function SiteDrawer({
               <span>{site.wp_version ?? "—"}</span>
               {wpOutdated && (
                 <>
-                  <span style={{ color: "#B45309" }}>→ {latestWp}</span>
+                  <span style={{ color: ORANGE }}>→ {latestWp}</span>
                   <span className="ml-auto">
                     <ActionButton
                       state={actions["core"]}
@@ -294,7 +287,7 @@ export function SiteDrawer({
               )}
             </dd>
             <dt style={{ color: MUTED }}>PHP</dt>
-            <dd style={{ color: site.php_obsolete ? "#B45309" : INK }}>
+            <dd style={{ color: site.php_obsolete ? ORANGE : INK }}>
               {site.php_version ?? "—"}
               {site.php_obsolete && " · obsolète"}
             </dd>
@@ -360,7 +353,7 @@ export function SiteDrawer({
                   <span className="capitalize font-medium" style={{ color: INK }}>
                     {key}
                   </span>
-                  <span style={{ color: lic.valid === true ? GREEN : lic.valid === false ? RED : "#B45309" }}>
+                  <span style={{ color: lic.valid === true ? GREEN : lic.valid === false ? RED : ORANGE }}>
                     {lic.valid === true ? "active" : lic.valid === false ? "inactive" : "à vérifier"}
                   </span>
                   {lic.expires && <span style={{ color: MUTED }}>· jusqu&apos;au {lic.expires.split(" ")[0].split("-").reverse().join("/")}</span>}
@@ -418,7 +411,7 @@ export function SiteDrawer({
           <img src={captureUrl(site, zoom, scope)} alt={`Capture ${CAPTURE_LABEL[zoom]} de ${site.client}`} className="max-w-full max-h-[85vh] rounded-lg shadow-2xl object-contain" />
           <p className="mt-3 text-sm text-white">
             {site.client} · {CAPTURE_LABEL[zoom]} ·{" "}
-            <span style={{ color: iaColor(site.captures[zoom]?.score) === GREEN ? "#4ADE80" : "#FCA5A5" }}>
+            <span style={{ color: site.captures[zoom]?.classe === "ok" ? "#4ADE80" : "#FCA5A5" }}>
               score {site.captures[zoom]?.score ?? "—"} %
             </span>
           </p>

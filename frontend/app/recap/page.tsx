@@ -3,14 +3,22 @@
 import { useEffect } from "react";
 import { useRouter } from "next/navigation";
 
-// Ancienne adresse du récap. Ses onglets (#plugins, #gestion, #ajout, #breakdance, #themes) sont
-// passés dans la rubrique Plugins, qui sait les rouvrir ; sans onglet, on ouvre le tableau de bord.
+// Ancienne adresse du récap. Ses onglets (#plugins, #gestion, #ajout…) sont passés dans la rubrique
+// Plugins, et les thèmes dans la page Sites ; sans onglet, on ouvre le tableau de bord.
 // Côté client : le fragment (#…) n'est jamais envoyé au serveur.
+const LEGACY_HASH: Record<string, string> = {
+  plugins: "/plugins",
+  breakdance: "/plugins?onglet=licences",
+  gestion: "/plugins?onglet=activer",
+  suppression: "/plugins?onglet=supprimer",
+  ajout: "/plugins?onglet=installer",
+  themes: "/sites?filtre=trop-de-themes",
+};
+
 export default function RecapPage() {
   const router = useRouter();
   useEffect(() => {
-    const hash = window.location.hash;
-    router.replace(hash.length > 1 ? `/plugins${hash}` : "/");
+    router.replace(LEGACY_HASH[window.location.hash.slice(1)] ?? "/");
   }, [router]);
   return null;
 }

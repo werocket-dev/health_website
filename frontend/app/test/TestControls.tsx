@@ -1,15 +1,15 @@
 "use client";
 
 import axios from "axios";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Card } from "@/components/ui/Card";
+import { useAuditProgress } from "@/lib/audit";
+import { API_URL } from "@/lib/jobs";
 
-const API_URL = "/api/backend";
 const MAX_RANDOM = 50;
 const MAX_SUGGESTIONS = 6;
 
 type Site = { client: string; url: string };
-type Progress = { status: "idle" | "running" | "done" | "error"; percent: number; label: string };
 
 const mutedText = { color: "rgba(23,25,28,0.5)" };
 
@@ -21,48 +21,15 @@ export function TestControls({ onAuditDone }: { onAuditDone?: () => void }) {
   const [query, setQuery] = useState("");
   const [chosen, setChosen] = useState<Site[]>([]);
 
-  const [progress, setProgress] = useState<Progress | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const onDone = useRef(onAuditDone);
-  useEffect(() => {
-    onDone.current = onAuditDone;
-  });
-
-  const running = progress?.status === "running";
+  // Reprise d'un audit déjà lancé (autre onglet) et sondage de sa progression.
+  const { progress, setProgress, running, error, setError } = useAuditProgress(() => onAuditDone?.(), { intervalMs: 1000 });
 
   useEffect(() => {
     axios
       .get<{ sites: Site[] }>(`${API_URL}/sites`, { params: { scope: "parc" } })
       .then(({ data }) => setSites(data.sites))
       .catch(() => {});
-    // Un audit peut déjà tourner (autre onglet) : on le reprend tout de suite.
-    axios
-      .get<Progress>(`${API_URL}/progress`)
-      .then(({ data }) => data.status === "running" && setProgress(data))
-      .catch(() => {});
   }, []);
-
-  useEffect(() => {
-    if (progress?.status !== "running") return;
-    const interval = setInterval(async () => {
-      try {
-        const { data } = await axios.get<Progress>(`${API_URL}/progress`);
-        if (data.status === "error") {
-          setError(data.label);
-          setProgress(null);
-          return;
-        }
-        setProgress(data);
-        if (data.status === "done") {
-          onDone.current?.();
-          setTimeout(() => setProgress(null), 3000);
-        }
-      } catch {
-        /* silencieux : on réessaie au prochain tick */
-      }
-    }, 1000);
-    return () => clearInterval(interval);
-  }, [progress?.status]);
 
   const suggestions = useMemo(() => {
     const q = query.trim().toLowerCase();
