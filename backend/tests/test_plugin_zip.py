@@ -185,7 +185,7 @@ class PluginApiTests(unittest.TestCase):
 
         with mock.patch.object(self.main, "delete_plugin_via_agent", fake_delete), \
              mock.patch.object(self.main, "refresh_site_in_results", lambda url: {"success": True}):
-            job = run(lambda: self.main._run_plugin_delete_job("j", "akismet/akismet.php", urls))
+            job = run(lambda: self.main._run_plugin_action_job("j", "delete", "akismet/akismet.php", urls))
         self.assertTrue(job["finished"])
         self.assertEqual({s["status"] for s in job["sites"].values()}, {"done"})
         self.assertEqual(sorted(deleted), [(u, "akismet/akismet.php") for u in urls])

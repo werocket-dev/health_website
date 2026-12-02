@@ -7,7 +7,7 @@ import { LogoutButton } from "@/components/layout/LogoutButton";
 import { Card } from "@/components/ui/Card";
 import { errorDetail, pollJob, useJobSignal, useResumeJob, type Scope } from "@/lib/jobs";
 import { AddPluginTab } from "./AddPluginTab";
-import { DeletePluginTab } from "./DeletePluginTab";
+import { ManagePluginTab } from "./ManagePluginTab";
 
 const API_URL = "/api/backend";
 const MAX_CONSECUTIVE_FAILURES = 5;
@@ -148,9 +148,9 @@ function scoreLabel(key: string): string {
   return key;
 }
 
-type RecapTab = "problemes" | "plugins" | "themes" | "breakdance" | "ajout" | "suppression";
+type RecapTab = "problemes" | "plugins" | "themes" | "breakdance" | "ajout" | "gestion";
 type ProblemTab = "erreur" | "ia" | "php";
-const RECAP_TABS: RecapTab[] = ["problemes", "plugins", "themes", "breakdance", "ajout", "suppression"];
+const RECAP_TABS: RecapTab[] = ["problemes", "plugins", "themes", "breakdance", "ajout", "gestion"];
 
 function StatTile({
   label,
@@ -556,7 +556,7 @@ export function RecapView({
                   ["themes", "Thèmes", data.sites_trop_de_themes.length],
                   ["breakdance", "Licences Breakdance", data.breakdance_licenses_a_verifier.length],
                   ["ajout", "Ajouter un plugin", null],
-                  ["suppression", "Supprimer un plugin", null],
+                  ["gestion", "Gérer un plugin", null],
                 ] as [RecapTab, string, number | null][]).map(([id, label, count]) => (
                   <button
                     key={id}
@@ -1018,8 +1018,8 @@ export function RecapView({
 
               {tab === "ajout" && <AddPluginTab scope={scope} onInstalled={() => setRetryCount((n) => n + 1)} />}
 
-              {tab === "suppression" && (
-                <DeletePluginTab scope={scope} reloadKey={retryCount} onDeleted={() => setRetryCount((n) => n + 1)} />
+              {tab === "gestion" && (
+                <ManagePluginTab scope={scope} reloadKey={retryCount} onChanged={() => setRetryCount((n) => n + 1)} />
               )}
 
               {tab === "breakdance" && (

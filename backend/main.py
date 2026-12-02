@@ -27,6 +27,8 @@ from audit_engine import (
     update_core_via_agent,
     delete_theme_via_agent,
     delete_plugin_via_agent,
+    deactivate_plugin_via_agent,
+    activate_plugin_via_agent,
     activate_license_via_agent,
     install_plugin_zip,
     refresh_site_in_results,
@@ -247,18 +249,18 @@ def _is_http_error(d: dict) -> bool:
     status = d.get("http_status")
     return isinstance(status, int) and status >= 400
 
-# Dossier de l'agent WeRocket côté WordPress : jamais proposé à la suppression.
+# Dossier de l'agent WeRocket côté WordPress : jamais proposé (suppression, activation, désactivation).
 AGENT_PLUGIN_FOLDER = "werocket-agent"
 
 def _compute_installed_plugins(data: list[dict]) -> list[dict]:
     """Tous les plugins installés (pas seulement ceux à mettre à jour), groupés par chemin
-    dossier/fichier.php : sert à l'onglet de suppression. L'agent WeRocket est exclu : il
-    refuse de se supprimer lui-même, inutile de le proposer."""
+    dossier/fichier.php : sert à l'onglet « Gérer un plugin ». L'agent WeRocket est exclu : il
+    refuse de se supprimer ou de se désactiver lui-même, inutile de le proposer."""
     installed_agg: dict[str, dict] = {}
     for d in data:
         for p in d.get("plugins_installed") or []:
             path = p.get("path") or ""
-            # Seuls les chemins que l'agent accepte de supprimer (dossier/fichier.php) : un plugin
+            # Seuls les chemins que l'agent accepte (dossier/fichier.php) : un plugin
             # d'un seul fichier (hello.php) ou au nom à points échouerait en 400 pour tout le job.
             if not _PLUGIN_PATH_RE.match(path) or path.split("/")[0] == AGENT_PLUGIN_FOLDER:
                 continue
@@ -863,7 +865,7 @@ class PluginInstallRequest(BaseModel):
     urls: List[str]
     license_key: Optional[str] = None # Breakdance uniquement : appliquée après l'installation
 
-class PluginDeleteRequest(BaseModel):
+class PluginActionRequest(BaseModel):
     plugin_path: str
     urls: List[str]
 
@@ -935,7 +937,7 @@ def _start_site_job(kind: str, slug: str, urls: List[str], action, label: str, r
     _pz_jobs[job_id] = {
         "finished": False,
         "aborted_reason": None,
-        "kind": kind,  # install, delete ou refresh : l'interface s'en sert pour reprendre le suivi
+        "kind": kind,  # install, delete, deactivate, activate ou refresh : l'interface s'en sert pour reprendre le suivi
         "slug": slug,
         "sites": {u: {"status": "pending"} for u in urls},
     }
@@ -1006,36 +1008,76 @@ async def install_plugin_on_sites(request: Request, body: PluginInstallRequest):
     )
     return {"job_id": job_id}
 
-def _delete_action(plugin_path: str):
+# Actions sur un plugin installé (onglet « Gérer un plugin »). Les lambdas lisent la fonction de
+# l'agent à l'appel (et non à l'import), pour que les tests puissent la remplacer.
+_PLUGIN_ACTIONS = {
+    "delete": {
+        "call": lambda url, path: delete_plugin_via_agent(url, path),
+        "label": "suppression", "default": "Supprimé", "fields": {"deleted": True},
+    },
+    "deactivate": {
+        "call": lambda url, path: deactivate_plugin_via_agent(url, path),
+        "label": "désactivation", "default": "Désactivé", "fields": {"is_active": False},
+    },
+    "activate": {
+        "call": lambda url, path: activate_plugin_via_agent(url, path),
+        "label": "activation", "default": "Activé", "fields": {"is_active": True},
+    },
+}
+
+_PLUGIN_WARNINGS = {
+    "unexpected_output": "le plugin a affiché du texte pendant l'activation (sans gravité)",
+}
+
+def _plugin_action(kind: str, plugin_path: str):
+    spec = _PLUGIN_ACTIONS[kind]
+
     def action(url: str, state: dict) -> dict:
-        res = delete_plugin_via_agent(url, plugin_path)
+        res = spec["call"](url, plugin_path)
         if not res.get("success"):
             return res
-        return {"success": True, "message": res.get("message", "Supprimé"), "fields": {"deleted": True}}
+        fields = dict(spec["fields"])
+        if res.get("warning"):
+            fields["warning"] = _PLUGIN_WARNINGS.get(res["warning"], res["warning"])
+        return {"success": True, "message": res.get("message", spec["default"]), "fields": fields}
     return action
 
-async def _run_plugin_delete_job(job_id: str, plugin_path: str, urls: List[str]):
-    await _run_site_job(job_id, urls, _delete_action(plugin_path), f"suppression {plugin_path}")
+async def _run_plugin_action_job(job_id: str, kind: str, plugin_path: str, urls: List[str]):
+    label = f"{_PLUGIN_ACTIONS[kind]['label']} {plugin_path}"
+    await _run_site_job(job_id, urls, _plugin_action(kind, plugin_path), label)
 
-@app.post("/api/plugins/delete", dependencies=[Depends(require_api_key)])
-async def delete_plugin_on_sites(request: Request, body: PluginDeleteRequest):
-    """Supprime un plugin (désactivation + fichiers) sur les sites choisis, en arrière-plan.
+async def _start_plugin_action(request: Request, kind: str, body: PluginActionRequest) -> dict:
+    """Valide la demande puis lance l'action sur les sites choisis, en arrière-plan.
     Suivi par GET /api/plugins/jobs/{job_id}, comme l'installation."""
     if not _PLUGIN_PATH_RE.match(body.plugin_path):
         raise HTTPException(status_code=400, detail="Chemin de plugin invalide (attendu : dossier/fichier.php)")
     if body.plugin_path.split("/")[0] == AGENT_PLUGIN_FOLDER:
-        raise HTTPException(status_code=400, detail="L'agent WeRocket ne peut pas être supprimé")
+        raise HTTPException(status_code=400, detail="L'agent WeRocket ne peut pas être modifié depuis l'interface")
 
     urls = list(dict.fromkeys(body.urls))
     if not urls:
         raise HTTPException(status_code=400, detail="Aucun site sélectionné")
     await _check_site_urls(urls)
 
-    print(f"[audit] /api/plugins/delete from {request.client.host} plugin={body.plugin_path} sites={len(urls)}")
-    job_id = _start_site_job(
-        "delete", body.plugin_path, urls, _delete_action(body.plugin_path), f"suppression {body.plugin_path}"
-    )
+    label = f"{_PLUGIN_ACTIONS[kind]['label']} {body.plugin_path}"
+    print(f"[audit] /api/plugins/{kind} from {request.client.host} plugin={body.plugin_path} sites={len(urls)}")
+    job_id = _start_site_job(kind, body.plugin_path, urls, _plugin_action(kind, body.plugin_path), label)
     return {"job_id": job_id}
+
+@app.post("/api/plugins/delete", dependencies=[Depends(require_api_key)])
+async def delete_plugin_on_sites(request: Request, body: PluginActionRequest):
+    """Supprime un plugin (désactivation + fichiers) sur les sites choisis. Agent ≥ 3.6.0."""
+    return await _start_plugin_action(request, "delete", body)
+
+@app.post("/api/plugins/deactivate", dependencies=[Depends(require_api_key)])
+async def deactivate_plugin_on_sites(request: Request, body: PluginActionRequest):
+    """Désactive un plugin sur les sites choisis, sans toucher à ses fichiers. Agent ≥ 3.7.0."""
+    return await _start_plugin_action(request, "deactivate", body)
+
+@app.post("/api/plugins/activate", dependencies=[Depends(require_api_key)])
+async def activate_plugin_on_sites(request: Request, body: PluginActionRequest):
+    """Active un plugin installé sur les sites choisis. Agent ≥ 3.8.0."""
+    return await _start_plugin_action(request, "activate", body)
 
 def _refresh_action(url: str, state: dict) -> dict:
     res = refresh_site_in_results(url)
@@ -1057,13 +1099,13 @@ async def refresh_plugins_list(request: Request, body: PluginRefreshRequest):
 
 @app.get("/api/plugins/installed", dependencies=[Depends(require_api_key)])
 def list_installed_plugins(scope: str = "parc"):
-    """Plugins installés sur les sites, avec leurs sites (onglet Supprimer un plugin). À part du
+    """Plugins installés sur les sites, avec leurs sites (onglet Gérer un plugin). À part du
     récap : la liste est volumineuse (tous les plugins de tous les sites) et ne sert qu'à cet onglet."""
     return {"plugins": _compute_installed_plugins(_read_entries(_results_files(scope)[0]))}
 
 @app.get("/api/jobs/current", dependencies=[Depends(require_api_key)])
 def current_job():
-    """Job de masse encore en cours (install, delete, refresh ou breakdance), pour que l'interface
+    """Job de masse encore en cours (install, delete, deactivate, activate, refresh ou breakdance), pour que l'interface
     reprenne son suivi après un changement de page ou un rechargement. Un seul job tourne à la fois."""
     for jobs in (_pz_jobs, _bd_jobs):
         for job_id, job in reversed(list(jobs.items())):

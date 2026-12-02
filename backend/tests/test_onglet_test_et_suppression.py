@@ -207,7 +207,7 @@ class ParseAgentDataTests(unittest.TestCase):
 
 
 class DeletePluginViaAgentTests(unittest.TestCase):
-    """Signature et lecture des réponses de /delete-plugin, sans réseau."""
+    """Signature et lecture des réponses de /delete-plugin, /deactivate-plugin et /activate-plugin, sans réseau."""
 
     class FakeKey:
         def __init__(self):
@@ -217,7 +217,7 @@ class DeletePluginViaAgentTests(unittest.TestCase):
             self.messages.append(message.decode())
             return mock.Mock(signature=b"\x01" * 64)
 
-    def run_delete(self, response):
+    def run_delete(self, response, fn=None):
         key = self.FakeKey()
         session = mock.Mock()
         session.post.return_value = response
@@ -226,7 +226,7 @@ class DeletePluginViaAgentTests(unittest.TestCase):
              mock.patch.object(agent_client.requests, "Session", return_value=session), \
              mock.patch.object(agent_client, "_resolve_final_base_url", lambda s, u: "https://a.fr"), \
              mock.patch.object(agent_client.time, "time", lambda: 1700000000):
-            result = agent_client.delete_plugin_via_agent("https://a.fr", "akismet/akismet.php")
+            result = (fn or agent_client.delete_plugin_via_agent)("https://a.fr", "akismet/akismet.php")
         return result, key, session
 
     def reply(self, status, body):
@@ -258,6 +258,62 @@ class DeletePluginViaAgentTests(unittest.TestCase):
     def test_sans_cle_agent(self):
         with mock.patch.object(agent_client, "AGENT_AVAILABLE", False):
             self.assertFalse(agent_client.delete_plugin_via_agent("https://a.fr", "a/a.php")["success"])
+
+    def test_le_message_signe_change_avec_la_route(self):
+        for fn, route in (
+            (agent_client.deactivate_plugin_via_agent, "deactivate-plugin"),
+            (agent_client.activate_plugin_via_agent, "activate-plugin"),
+        ):
+            result, key, session = self.run_delete(self.reply(200, {"success": True, "message": "ok"}), fn)
+            self.assertTrue(result["success"])
+            self.assertEqual(key.messages, [f"https://a.fr|1700000000|/werocket/v1/{route}|akismet/akismet.php"])
+            self.assertTrue(session.post.call_args.args[0].endswith(f"/wp-json/werocket/v1/{route}"))
+            self.assertEqual(session.post.call_args.kwargs["json"]["plugin_path"], "akismet/akismet.php")
+
+    def test_deja_inactif_est_un_succes(self):
+        result, *_ = self.run_delete(self.reply(200, {"success": True, "message": "Plugin déjà inactif"}),
+                                     agent_client.deactivate_plugin_via_agent)
+        self.assertEqual(result, {"success": True, "message": "Plugin déjà inactif"})
+
+    def test_activation_avec_avertissement(self):
+        result, *_ = self.run_delete(
+            self.reply(200, {"success": True, "message": "Plugin activé", "warning": "unexpected_output"}),
+            agent_client.activate_plugin_via_agent)
+        self.assertTrue(result["success"])
+        self.assertEqual(result["warning"], "unexpected_output")
+
+    def test_activation_refusee_par_wordpress(self):
+        result, *_ = self.run_delete(self.reply(500, {
+            "code": "activate_failed", "message": "Version de PHP trop ancienne.",
+            "data": {"status": 500, "wp_error_code": "plugin_php_incompatible"},
+        }), agent_client.activate_plugin_via_agent)
+        self.assertFalse(result["success"])
+        self.assertIn("Version de PHP trop ancienne", result["error"])
+        self.assertIn("plugin_php_incompatible", result["error"])
+
+    def test_plantage_pendant_l_activation(self):
+        crash_html = mock.Mock(status_code=500)
+        crash_html.json.side_effect = json.JSONDecodeError("x", "<html>", 0)
+        crash_wp = self.reply(500, {"code": "internal_server_error", "message": "<p>Erreur critique</p>"})
+        for response in (crash_html, crash_wp):
+            result, *_ = self.run_delete(response, agent_client.activate_plugin_via_agent)
+            self.assertFalse(result["success"])
+            self.assertIn("reste inactif", result["error"])
+            # Une 500 prouve que le serveur répond : elle ne doit pas compter comme un blocage.
+            self.assertEqual(job_guard.classify_error(result["error"]), "other")
+
+    def test_agent_trop_ancien_indique_la_version(self):
+        for fn, version in ((agent_client.deactivate_plugin_via_agent, "3.7.0"),
+                            (agent_client.activate_plugin_via_agent, "3.8.0")):
+            result, *_ = self.run_delete(self.reply(404, {"code": "rest_no_route", "message": "No route"}), fn)
+            self.assertIn("agent WP à mettre à jour", result["error"])
+            self.assertIn(version, result["error"])
+
+    def test_plugin_self_remonte_le_message(self):
+        result, *_ = self.run_delete(self.reply(400, {"code": "plugin_self", "message": "Impossible de désactiver l'agent."}),
+                                     agent_client.deactivate_plugin_via_agent)
+        self.assertFalse(result["success"])
+        self.assertIn("Impossible de désactiver l'agent", result["error"])
 
 
 class ApiTests(TempFiles):
@@ -357,6 +413,8 @@ class ApiTests(TempFiles):
             ("get", "/api/plugins/installed", None),
             ("get", "/api/jobs/current", None),
             ("post", "/api/plugins/delete", {"plugin_path": "a/a.php", "urls": ["https://a.fr"]}),
+            ("post", "/api/plugins/deactivate", {"plugin_path": "a/a.php", "urls": ["https://a.fr"]}),
+            ("post", "/api/plugins/activate", {"plugin_path": "a/a.php", "urls": ["https://a.fr"]}),
             ("post", "/api/plugins/refresh", {"scope": "parc"}),
             ("post", "/api/scan", {"scope": "test", "limit": 3}),
         ):
@@ -425,15 +483,23 @@ class ApiTests(TempFiles):
     # --- suppression ---------------------------------------------------------------------
     def test_suppression_validations(self):
         ok = {"plugin_path": "akismet/akismet.php", "urls": ["https://a.fr"]}
-        for body, expected in (
+        for path, body, expected in ((p, b, e) for p in ("/api/plugins/delete", "/api/plugins/deactivate", "/api/plugins/activate") for b, e in (
             ({**ok, "plugin_path": "werocket-agent/werocket-agent.php"}, 400),
             ({**ok, "plugin_path": "../etc/passwd"}, 400),
             ({**ok, "plugin_path": "hello.php"}, 400),
             ({**ok, "plugin_path": "a/b/c.php"}, 400),
             ({**ok, "urls": []}, 400),
             ({**ok, "urls": ["https://inconnu.fr"]}, 400),
-        ):
-            self.assertEqual(self.post("/api/plugins/delete", body).status_code, expected, body)
+        )):
+            self.assertEqual(self.post(path, body).status_code, expected, (path, body))
+
+    def test_activation_et_desactivation_demarrent_un_job(self):
+        for path, kind in (("/api/plugins/deactivate", "deactivate"), ("/api/plugins/activate", "activate")):
+            self.main._pz_jobs.clear()
+            r = self.post(path, {"plugin_path": "akismet/akismet.php", "urls": ["https://a.fr", "https://a.fr"]})
+            self.assertEqual(r.status_code, 200, r.text)
+            job = self.main._pz_jobs[r.json()["job_id"]]
+            self.assertEqual((job["kind"], job["slug"], list(job["sites"])), (kind, "akismet/akismet.php", ["https://a.fr"]))
 
     def test_suppression_demarre_un_job(self):
         r = self.post("/api/plugins/delete", {"plugin_path": "akismet/akismet.php", "urls": ["https://a.fr", "https://a.fr"]})
@@ -490,6 +556,8 @@ class ApiTests(TempFiles):
             for path, body, kind in (
                 ("/api/plugins/refresh", {"scope": "parc"}, "refresh"),
                 ("/api/plugins/delete", {"plugin_path": "akismet/akismet.php", "urls": ["https://a.fr"]}, "delete"),
+                ("/api/plugins/deactivate", {"plugin_path": "akismet/akismet.php", "urls": ["https://a.fr"]}, "deactivate"),
+                ("/api/plugins/activate", {"plugin_path": "akismet/akismet.php", "urls": ["https://a.fr"]}, "activate"),
                 ("/api/plugins/install", {"slug": "mon-plugin", "urls": ["https://a.fr"]}, "install"),
             ):
                 self.main._pz_jobs.clear()
@@ -497,7 +565,7 @@ class ApiTests(TempFiles):
                 self.assertEqual(self.main._pz_jobs[job_id]["kind"], kind, path)
 
     def test_le_job_en_cours_est_retrouve_avec_son_type(self):
-        for kind in ("install", "delete", "refresh"):
+        for kind in ("install", "delete", "deactivate", "activate", "refresh"):
             self.main._pz_jobs.clear()
             self.main._pz_jobs["j"] = {"finished": False, "aborted_reason": None, "kind": kind, "slug": "x", "sites": {}}
             self.assertEqual(self.get("/api/jobs/current").json(), {"job_id": "j", "kind": kind})
@@ -547,6 +615,24 @@ class SiteJobRunnerTests(TempFiles):
         self.assertTrue(job["finished"])
         self.assertEqual(job["sites"]["https://a.fr"], {"status": "done", "message": "ok", "deleted": True})
         self.assertEqual(self.refreshed, ["https://a.fr"])
+
+    def test_activation_desactivation_publient_l_etat_et_l_avertissement(self):
+        replies = {
+            "https://a.fr": {"success": True, "message": "Plugin activé", "warning": "unexpected_output"},
+            "https://b.fr": {"success": True, "message": "Plugin déjà actif"},
+        }
+        with mock.patch.object(self.main, "activate_plugin_via_agent", lambda url, path: replies[url]):
+            job = self.run_job(list(replies), self.main._plugin_action("activate", "akismet/akismet.php"))
+        a, b = job["sites"]["https://a.fr"], job["sites"]["https://b.fr"]
+        self.assertEqual((a["status"], a["is_active"], a["message"]), ("done", True, "Plugin activé"))
+        self.assertIn("texte", a["warning"])
+        self.assertEqual((b["status"], b["message"]), ("done", "Plugin déjà actif"))
+        self.assertNotIn("warning", b)
+
+        with mock.patch.object(self.main, "deactivate_plugin_via_agent",
+                               lambda url, path: {"success": False, "error": "404 - Route deactivate-plugin non disponible"}):
+            job = self.run_job(["https://a.fr"], self.main._plugin_action("deactivate", "akismet/akismet.php"))
+        self.assertEqual(job["sites"]["https://a.fr"]["status"], "error")
 
     def test_pas_de_relecture_quand_l_action_la_fait_deja(self):
         self.run_job(["https://a.fr"], lambda url, state: {"success": True, "message": "ok"}, refresh_after=False)

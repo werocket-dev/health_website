@@ -95,7 +95,7 @@ export function TestView() {
     <Card title="Lancer un test">
       <p className="text-xs mb-4" style={mutedText}>
         Un test audite quelques sites seulement et garde ses résultats à part : le récap du parc n&apos;est pas modifié. Chaque
-        nouveau test remplace le précédent. Les actions (mise à jour, ajout, suppression) agissent sur les vrais sites.
+        nouveau test remplace le précédent. Les actions (mise à jour, ajout, activation, désactivation, suppression) agissent sur les vrais sites.
       </p>
 
       <div className="flex flex-wrap items-end gap-3 mb-5">

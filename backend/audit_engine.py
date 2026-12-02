@@ -26,6 +26,8 @@ from services.agent_client import (
     update_core_via_agent,
     delete_theme_via_agent,
     delete_plugin_via_agent,
+    deactivate_plugin_via_agent,
+    activate_plugin_via_agent,
     activate_license_via_agent,
     install_plugin_zip,
     parse_agent_data,

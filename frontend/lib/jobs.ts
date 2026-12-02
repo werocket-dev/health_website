@@ -13,7 +13,7 @@ export function errorDetail(e: unknown, fallback: string): string {
 }
 
 /**
- * Suit un job en arrière-plan (install, suppression, actualisation, Breakdance) : interroge
+ * Suit un job en arrière-plan (install, activation, désactivation, suppression, actualisation, Breakdance) : interroge
  * `jobPath` toutes les 3 s, appelle `onUpdate` à chaque réponse, rend la main quand le job est
  * fini. Une coupure passagère est tolérée ; un 404, un 401/403 ou une coupure qui dure sont
  * relancés pour ne pas boucler indéfiniment.

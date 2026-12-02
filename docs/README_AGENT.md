@@ -5,7 +5,7 @@ Le backend audite les sites WordPress de deux façons :
 1. **Agent WordPress** (méthode fiable) : le plugin `werocket-agent` installé sur le site expose des routes REST signées (`/wp-json/werocket/v1/...`).
 2. **Scraping HTML** (repli) : analyse du code source quand l'agent est absent ou injoignable. Pas de version PHP/MySQL, pas de statut actif/inactif des plugins.
 
-Les actions à distance (mise à jour de plugin ou du cœur, suppression de thème, activation de licence, installation d'un zip) ne passent **que** par l'agent.
+Les actions à distance (mise à jour de plugin ou du cœur, suppression de thème, activation de licence, installation d'un zip, activation, désactivation ou suppression d'un plugin) ne passent **que** par l'agent.
 
 ---
 
@@ -17,12 +17,33 @@ Chaque requête vers une route de l'agent doit réussir ces contrôles, dans l'o
 2. **Limitation de débit** par IP.
 3. **En-tête secret** `X-WeRocket-Key` (= `WEROCKET_AGENT_HEADER_KEY`).
 4. **Horodatage** frais (±5 minutes).
-5. **Signature Ed25519** : le backend signe `URL|timestamp|route` avec sa clé privée ; l'agent vérifie avec la clé publique (`WEROCKET_PUBLIC_KEY_HEX`). La clé privée ne quitte jamais le backend. `install-plugin-zip` et `delete-plugin` signent en plus leurs paramètres.
+5. **Signature Ed25519** : le backend signe `URL|timestamp|route` avec sa clé privée ; l'agent vérifie avec la clé publique (`WEROCKET_PUBLIC_KEY_HEX`). La clé privée ne quitte jamais le backend. `install-plugin-zip`, `delete-plugin`, `deactivate-plugin` et `activate-plugin` signent en plus leurs paramètres.
 6. **POST uniquement**.
 
 > Limite connue : `update-plugin`, `delete-theme`, `activate-license` et `update-core` ne signent pas leurs paramètres (`plugin_slug`, `theme_slug`, `license_key`…). Une requête interceptée pourrait être rejouée dans la fenêtre de 5 minutes avec d'autres paramètres. HTTPS limite le risque.
 
-Routes de l'agent : `/status`, `/update-plugin`, `/update-core`, `/set-allowed-ips`, `/delete-theme`, `/activate-license`, `/install-plugin-zip`, `/delete-plugin`.
+Routes de l'agent : `/status`, `/update-plugin`, `/update-core`, `/set-allowed-ips`, `/delete-theme`, `/activate-license`, `/install-plugin-zip`, `/delete-plugin` (agent ≥ 3.6.0), `/deactivate-plugin` (≥ 3.7.0), `/activate-plugin` (≥ 3.8.0).
+
+### Actions sur un plugin installé
+
+`/delete-plugin`, `/deactivate-plugin` et `/activate-plugin` prennent les mêmes paramètres (`plugin_path` au format `dossier/fichier.php`, le champ `path` de `/status`, plus `timestamp` et `signature`) et signent le même message :
+
+```
+{site_url}|{timestamp}|/werocket/v1/<route>|{plugin_path}
+```
+
+| Réponse | Signification |
+|---|---|
+| 200 `success: true` | Fait. « Plugin déjà inactif » / « Plugin déjà actif » : rien à faire. |
+| 200 `warning: "unexpected_output"` | Activation uniquement : le plugin est activé mais a affiché du texte. Sans gravité. |
+| 400 `plugin_path_invalid` | Format autre que `dossier/fichier.php` (les plugins d'un seul fichier, comme `hello.php`, sont refusés). |
+| 400 `plugin_self` | Suppression ou désactivation de l'agent lui-même. |
+| 404 `plugin_not_found` | Plugin non installé. |
+| 404 `rest_no_route` | Agent trop ancien pour cette route. |
+| 500 `activate_failed` | WordPress a refusé l'activation : motif dans `message`, cause dans `data.wp_error_code` (PHP trop ancien, plugin requis manquant…). |
+| 500 sans JSON de l'agent | Le plugin a planté (erreur PHP fatale) pendant ses hooks. À l'activation, il reste inactif. |
+
+La désactivation exécute les hooks du plugin ; en multisite, un plugin activé pour le réseau est désactivé pour le réseau. L'activation, elle, ne concerne que le site appelé. Rien n'empêche de désactiver un plugin critique (Breakdance, WooCommerce…) : l'interface demande une confirmation.
 
 ---
 
@@ -65,6 +86,8 @@ Le plus simple est de lancer un audit sur un site depuis l'interface : la métho
 - **Breakdance** : upload d'un zip dans le récap, puis « Installer + activer » (`POST /api/breakdance/install-and-activate`). L'agent télécharge le zip sur `PUBLIC_BACKEND_URL/dl/breakdance/{token}` (lien signé, 10 minutes) et vérifie son sha256.
 
 - **Ajouter un plugin quelconque** : onglet « Ajouter un plugin » du récap. Upload d'un zip (un seul dossier racine, en-tête « Plugin Name »), choix des sites, installation en arrière-plan (2 sites en parallèle, arrêt si le serveur bloque). Un plugin déjà présent est remplacé en gardant son état actif ou inactif ; un nouveau plugin est activé. Exige `PUBLIC_BACKEND_URL` en `https://` (voir `.env.example`). Les zips sont stockés dans `data/plugins/<slug>/`.
+
+- **Gérer un plugin** : onglet « Gérer un plugin » du récap. Pour un plugin installé, choisir l'action (Activer, Désactiver, Supprimer) puis les sites. Activer ne propose que les sites où le plugin est inactif, Désactiver que ceux où il est actif ; les sites lus sans l'agent (état inconnu) ne peuvent être ni activés ni désactivés. Job en arrière-plan (`POST /api/plugins/activate`, `/deactivate`, `/delete`), puis relecture du site. La suppression demande de retaper « supprimer ».
 
 Le backend n'accepte d'envoyer des ordres qu'à des **sites publics déjà audités** (`results.json`) : les URLs vers `localhost`, des IP privées ou un hôte inconnu sont refusées.
 

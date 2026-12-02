@@ -397,14 +397,20 @@ def install_plugin_zip(url: str, zip_url: str, sha256: str) -> dict:
     except Exception as e:
         return {'success': False, 'error': describe_request_error(e)}
 
-def delete_plugin_via_agent(url: str, plugin_path: str) -> dict:
-    """
-    Supprime un plugin (désactivation puis suppression des fichiers) via la route
-    /werocket/v1/delete-plugin de l'Agent (≥ 3.6.0). plugin_path = "dossier/fichier.php",
-    signé avec le reste : site_url|timestamp|route|plugin_path.
-    """
+# Actions sur un plugin installé : même signature (site_url|timestamp|route|plugin_path), mêmes
+# paramètres, mêmes erreurs. Clé -> (route, message par défaut, version minimale de l'agent, libellé de log).
+_PLUGIN_ACTIONS = {
+    'delete': ('/werocket/v1/delete-plugin', 'Plugin supprimé', '3.6.0', '🗑️  Suppression'),
+    'deactivate': ('/werocket/v1/deactivate-plugin', 'Plugin désactivé', '3.7.0', '⏸️  Désactivation'),
+    'activate': ('/werocket/v1/activate-plugin', 'Plugin activé', '3.8.0', '▶️  Activation'),
+}
+
+def _plugin_action_via_agent(url: str, plugin_path: str, action: str) -> dict:
+    """Appelle /delete-plugin, /deactivate-plugin ou /activate-plugin. plugin_path = "dossier/fichier.php",
+    envoyé tel qu'il est signé. Renvoie {'success', 'message', 'warning'?} ou {'success': False, 'error'}."""
     if not AGENT_AVAILABLE:
         return {'success': False, 'error': 'Agent non configuré (variables .env manquantes)'}
+    route, default_message, min_version, log_label = _PLUGIN_ACTIONS[action]
 
     try:
         session = requests.Session()
@@ -415,7 +421,6 @@ def delete_plugin_via_agent(url: str, plugin_path: str) -> dict:
         final_base_url = _resolve_final_base_url(session, url)
 
         timestamp = int(time.time())
-        route = "/werocket/v1/delete-plugin"
         message = f"{final_base_url}|{timestamp}|{route}|{plugin_path}"
         signature = _signing_key.sign(message.encode('utf-8')).signature.hex()
 
@@ -429,28 +434,56 @@ def delete_plugin_via_agent(url: str, plugin_path: str) -> dict:
             'Content-Type': 'application/json',
         }
 
-        endpoint = f"{final_base_url}/wp-json/werocket/v1/delete-plugin"
-        print(f"      🗑️  Suppression plugin {plugin_path} sur : {endpoint}")
+        endpoint = f"{final_base_url}/wp-json{route}"
+        print(f"      {log_label} plugin {plugin_path} sur : {endpoint}")
 
         response = session.post(endpoint, json=payload, headers=headers, timeout=60, verify=True)
 
         try:
             data = response.json()
-        except json.JSONDecodeError:
+        except (json.JSONDecodeError, ValueError):
             data = None
+        code = data.get('code') if isinstance(data, dict) else None
 
         if response.status_code == 200 and isinstance(data, dict):
             if data.get('success'):
-                return {'success': True, 'message': data.get('message', 'Plugin supprimé')}
+                result = {'success': True, 'message': data.get('message', default_message)}
+                if data.get('warning'):
+                    result['warning'] = data['warning']
+                return result
             return {'success': False, 'error': data.get('message', 'Erreur inconnue depuis WordPress')}
-        if response.status_code == 404 and not (isinstance(data, dict) and data.get('code') not in (None, 'rest_no_route')):
-            return {'success': False, 'error': '404 - Route delete-plugin non disponible (agent WP à mettre à jour)'}
+        if response.status_code == 404 and code in (None, 'rest_no_route'):
+            name = route.rsplit('/', 1)[-1]
+            return {'success': False, 'error': f'404 - Route {name} non disponible (agent WP à mettre à jour, version {min_version} minimum)'}
+        # Erreur PHP fatale (pendant les hooks d'activation ou de désactivation du plugin) : WordPress
+        # répond 500 sans passer par l'agent, en HTML ou avec son JSON générique internal_server_error.
+        if response.status_code == 500 and code in (None, 'internal_server_error'):
+            if action == 'activate':
+                return {'success': False, 'error': "Le plugin a planté pendant l'activation (erreur PHP fatale) : il reste inactif (HTTP 500)"}
+            return {'success': False, 'error': "Le site a planté pendant l'opération (erreur PHP fatale du plugin) (HTTP 500)"}
         if isinstance(data, dict) and data.get('message'):
-            return {'success': False, 'error': f"{data['message']} (HTTP {response.status_code})"[:200]}
+            detail = data['message']
+            wp_code = data.get('data', {}).get('wp_error_code') if isinstance(data.get('data'), dict) else None
+            if wp_code:
+                detail = f"{detail} [{wp_code}]"
+            return {'success': False, 'error': f"{detail} (HTTP {response.status_code})"[:200]}
         return {'success': False, 'error': f'HTTP {response.status_code}'}
 
     except Exception as e:
         return {'success': False, 'error': describe_request_error(e)}
+
+def delete_plugin_via_agent(url: str, plugin_path: str) -> dict:
+    """Supprime un plugin (désactivation puis suppression des fichiers). Agent ≥ 3.6.0."""
+    return _plugin_action_via_agent(url, plugin_path, 'delete')
+
+def deactivate_plugin_via_agent(url: str, plugin_path: str) -> dict:
+    """Désactive un plugin, sans toucher à ses fichiers. Agent ≥ 3.7.0."""
+    return _plugin_action_via_agent(url, plugin_path, 'deactivate')
+
+def activate_plugin_via_agent(url: str, plugin_path: str) -> dict:
+    """Active un plugin installé (WordPress vérifie versions minimales et plugins requis). Agent ≥ 3.8.0.
+    Un plugin qui affiche du texte à l'activation est quand même activé : 'warning' = 'unexpected_output'."""
+    return _plugin_action_via_agent(url, plugin_path, 'activate')
 
 def update_core_via_agent(url: str) -> dict:
     """
