@@ -2,7 +2,7 @@
 preprocess.py — LA façon de préparer une image pour le modèle. Une seule.
 
 Le problème qu'on corrige :
-  Jusqu'ici, l'entraînement (4_train_ai.py) et l'audit (backend/tf_infer.py)
+  Jusqu'ici, l'entraînement (scripts_entrainement/4_train_ai.py) et l'audit (backend/tf_infer.py)
   réduisaient chacun les captures à 224x224 avec leur propre méthode :
       entraînement -> tf.image.resize (bilinéaire)
       audit        -> keras.utils.load_img (interpolation "nearest")

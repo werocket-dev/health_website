@@ -25,7 +25,9 @@ os.environ["TF_CPP_MIN_LOG_LEVEL"] = "3"
 import numpy as np
 import tensorflow as tf
 import keras
-import preprocess
+import sys
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "backend"))
+import preprocess  # backend/preprocess.py : la même préparation d'image que l'audit en production
 
 EVAL_DIR = "eval_hard_set"
 IMG_SIZE = (224, 224)

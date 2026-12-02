@@ -4,7 +4,9 @@ import random
 import numpy as np
 import matplotlib.pyplot as plt
 import tensorflow as tf
-import preprocess
+import sys
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "backend"))
+import preprocess  # backend/preprocess.py : la même préparation d'image que l'audit en production
 from tensorflow.keras.applications import MobileNetV2
 from tensorflow.keras.layers import Dense, GlobalAveragePooling2D, Dropout, RandomZoom, RandomContrast
 from tensorflow.keras.models import Model

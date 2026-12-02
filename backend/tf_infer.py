@@ -28,9 +28,9 @@ def main():
     try:
         import numpy as np
         import keras
+        import preprocess  # même préparation d'image qu'à l'entraînement (voir preprocess.py)
         model = keras.models.load_model(model_path, compile=False)
-        img = keras.utils.load_img(img_path, target_size=(224, 224))
-        img_array = keras.utils.img_to_array(img) / 255.0
+        img_array = preprocess.load_image(img_path).numpy() / 255.0
         img_array = np.expand_dims(img_array, axis=0)
         score = float(model.predict(img_array, verbose=0)[0][0])
         confidence = int(score * 100)

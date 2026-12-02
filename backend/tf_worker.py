@@ -18,6 +18,7 @@ try:
     tf.config.set_visible_devices([], "GPU")
     tf.config.threading.set_inter_op_parallelism_threads(1)
     tf.config.threading.set_intra_op_parallelism_threads(1)
+    import preprocess
 
     model_path = sys.argv[1]
     from tensorflow.keras.models import load_model
@@ -34,8 +35,7 @@ for raw_line in sys.stdin:
     if not img_path or img_path == "EXIT":
         break
     try:
-        img = tf.keras.utils.load_img(img_path, target_size=(224, 224))
-        arr = tf.keras.utils.img_to_array(img) / 255.0
+        arr = preprocess.load_image(img_path).numpy() / 255.0  # même préparation qu'à l'entraînement
         arr = np.expand_dims(arr, axis=0)
         score = float(model.predict(arr, verbose=0)[0][0])
         confidence = int(score * 100)

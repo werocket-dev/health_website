@@ -13,7 +13,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 # Installe Chromium + toutes les dépendances système requises par Playwright
 RUN playwright install --with-deps chromium
 
-COPY main.py audit_engine.py pb_worker.py tf_infer.py tf_worker.py werocket_vision_model.h5 ./
+COPY main.py audit_engine.py pb_worker.py tf_infer.py tf_worker.py preprocess.py werocket_vision_model.h5 ./
 COPY services/ ./services/
 
 # screenshots_audit/ n'est PAS copié dans l'image : à monter en volume côté
