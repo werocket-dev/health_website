@@ -422,6 +422,12 @@ def _compute_recap_from_results(data: list[dict]) -> dict:
         "ia_sante": _compute_ia_sante(data),
         "maj_critiques": sum(1 for d in data if "🔴" in (d.get("mises_a_jour") or "")),
         "updates_pending": sum(d.get("updates_count") or 0 for d in data),
+        # Versions WordPress du parc : le front les compare à la dernière version publiée.
+        "wp_versions": [
+            {"client": d.get("client"), "url": d.get("url"), "version": d.get("wp_version")}
+            for d in data
+            if d.get("wp_version") and d.get("wp_version") != "N/A"
+        ],
         "ia_faible": ia_faible,
         "http_erreur": http_erreur,
         "plugin_frequency": plugin_frequency,
@@ -819,7 +825,7 @@ async def _run_breakdance_job(job_id: str, sites: List[BreakdanceInstallSite]):
         await asyncio.gather(*(one(s) for s in sites))
     finally:
         job["finished"] = True
-        operations_log.record("breakdance", started_at=job.get("started_at"), detail="Breakdance",
+        operations_log.record("breakdance", started_at=job.get("started_at"), detail=job.get("title") or "Breakdance",
                               counts=operations_log.summarize_sites(job["sites"]))
 
 @app.post("/api/breakdance/install-and-activate", dependencies=[Depends(require_api_key)])
@@ -851,6 +857,7 @@ async def breakdance_install_and_activate(request: Request, body: BreakdanceInst
         "finished": False,
         "aborted_reason": None,
         "kind": "breakdance",
+        "title": f"Breakdance {(breakdance_zip.get_meta() or {}).get('version') or ''}".strip(),
         "started_at": operations_log.now_utc(),
         "sites": {s.url: {"status": "pending"} for s in sites},
     }
@@ -995,11 +1002,11 @@ async def _run_site_job(job_id: str, urls: List[str], action, label: str, refres
     finally:
         job["finished"] = True
         operations_log.record(job.get("kind") or "action", started_at=job.get("started_at"), scope=job.get("scope"),
-                              detail=None if job.get("kind") == "refresh" else job.get("slug"),
+                              detail=None if job.get("kind") == "refresh" else job.get("title") or job.get("slug"),
                               counts=operations_log.summarize_sites(job["sites"]))
 
 def _start_site_job(kind: str, slug: str, urls: List[str], action, label: str, refresh_after: bool = True,
-                    scope: Optional[str] = None) -> str:
+                    scope: Optional[str] = None, title: Optional[str] = None) -> str:
     """Crée le job (un seul à la fois, tous types confondus) et le lance en arrière-plan."""
     import asyncio, uuid
     if _audit_progress.get("_locked"):
@@ -1012,6 +1019,7 @@ def _start_site_job(kind: str, slug: str, urls: List[str], action, label: str, r
         "aborted_reason": None,
         "kind": kind,  # install, delete, deactivate, activate ou refresh : l'interface s'en sert pour reprendre le suivi
         "slug": slug,
+        "title": title,  # nom lisible pour le journal (« Metricool », « Breakdance 2.4.0 »)
         "scope": scope,
         "started_at": operations_log.now_utc(),
         "sites": {u: {"status": "pending"} for u in urls},
@@ -1079,7 +1087,8 @@ async def install_plugin_on_sites(request: Request, body: PluginInstallRequest):
 
     print(f"[audit] /api/plugins/install from {request.client.host} plugin={body.slug} v{meta['version']} sites={len(urls)}")
     job_id = _start_site_job(
-        "install", body.slug, urls, _install_action(body.slug, body.license_key), f"installation {body.slug}"
+        "install", body.slug, urls, _install_action(body.slug, body.license_key), f"installation {body.slug}",
+        title=f"{meta.get('name') or body.slug} {meta.get('version') or ''}".strip(),
     )
     return {"job_id": job_id}
 
@@ -1177,8 +1186,17 @@ async def _start_plugin_action(request: Request, kind: str, body: PluginActionRe
     label = f"{_PLUGIN_ACTIONS[kind]['label']} {body.plugin_path}"
     print(f"[audit] /api/plugins/{kind} from {request.client.host} plugin={body.plugin_path} sites={len(urls)}")
     job_id = _start_site_job(kind, body.plugin_path, urls, _plugin_action(kind, body.plugin_path), label,
-                             refresh_after=not _refreshes_itself(kind))
+                             refresh_after=not _refreshes_itself(kind), title=_plugin_display_name(body.plugin_path))
     return {"job_id": job_id}
+
+def _plugin_display_name(plugin_path: str) -> str:
+    """Nom du plugin tel que WordPress l'affiche (lu dans les derniers résultats), sinon son dossier."""
+    for results_file in (RESULTS_FILE, _results_files("test")[0]):
+        for d in _read_entries(results_file):
+            for p in d.get("plugins_installed") or []:
+                if p.get("path") == plugin_path and p.get("name"):
+                    return p["name"]
+    return plugin_path.split("/")[0]
 
 @app.post("/api/plugins/delete", dependencies=[Depends(require_api_key)])
 async def delete_plugin_on_sites(request: Request, body: PluginActionRequest):
@@ -1238,9 +1256,16 @@ def plugin_install_job_status(job_id: str):
     return job
 
 @app.get("/api/operations", dependencies=[Depends(require_api_key)])
-def list_operations(limit: int = Query(8, ge=1, le=50)):
-    """Dernières opérations terminées (audits, actualisations, installations…), la plus récente d'abord."""
-    return {"operations": operations_log.read(limit)}
+def list_operations(limit: int = Query(8, ge=1, le=50), scope: str = "parc"):
+    """Dernières opérations terminées (audits, actualisations, installations…), la plus récente d'abord,
+    et l'heure de la dernière lecture réussie des sites du périmètre (relecture ou audit)."""
+    _results_files(scope)  # valide le scope
+    last_read = next(
+        (e for e in operations_log.read(operations_log.MAX_ENTRIES)
+         if e.get("kind") in ("refresh", "audit") and e.get("status") == "done" and (e.get("scope") or "parc") == scope),
+        None,
+    )
+    return {"operations": operations_log.read(limit), "last_read_at": last_read and last_read.get("finished_at")}
 
 @app.get("/api/progress", dependencies=[Depends(require_api_key)])
 async def get_progress():

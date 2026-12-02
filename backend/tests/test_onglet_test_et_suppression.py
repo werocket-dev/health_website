@@ -886,9 +886,29 @@ class OperationsLogTests(TempFiles):
 
         from fastapi.testclient import TestClient
         main._BACKEND_API_KEY = "test-key"
-        r = TestClient(main.app).get("/api/operations", params={"limit": 1}, headers={"X-API-Key": "test-key"})
+        client = TestClient(main.app)
+        r = client.get("/api/operations", params={"limit": 1}, headers={"X-API-Key": "test-key"})
         self.assertEqual([e["kind"] for e in r.json()["operations"]], ["audit"])
+        self.assertIsNone(r.json()["last_read_at"])  # l'audit a échoué, la suppression n'est pas une lecture
         main._pz_jobs.clear()
+
+        # Dernière lecture : relecture ou audit réussi, du bon périmètre seulement.
+        operations_log.record("refresh", started_at=None, scope="test")
+        operations_log.record("audit", started_at=None, scope="parc")
+        operations_log.record("install", started_at=None)
+        ops = operations_log.read(3)
+        last = lambda scope: client.get("/api/operations", params={"scope": scope}, headers={"X-API-Key": "test-key"}).json()["last_read_at"]
+        self.assertEqual(last("parc"), ops[1]["finished_at"])
+        self.assertEqual(last("test"), ops[2]["finished_at"])
+        self.assertEqual(client.get("/api/operations", params={"scope": "x"}, headers={"X-API-Key": "test-key"}).status_code, 400)
+
+    def test_nom_lisible_du_plugin(self):
+        import main
+        self.write(self.parc, [{"url": "https://a.fr", "plugins_installed": [{"path": "metricool/metricool.php", "name": "Metricool"}]}])
+        self.patch(main, "RESULTS_FILE", self.parc)
+        self.patch(main, "scope_files", lambda scope: (self.test, self.test_last))
+        self.assertEqual(main._plugin_display_name("metricool/metricool.php"), "Metricool")
+        self.assertEqual(main._plugin_display_name("inconnu/inconnu.php"), "inconnu")
 
 
 class SiteJobRunnerTests(TempFiles):

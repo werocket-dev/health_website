@@ -3,6 +3,8 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import type { ReactNode } from "react";
+import { formatAgo } from "@/lib/format";
+import { useOperations } from "@/lib/operations";
 import { setScope, useScope } from "@/lib/scope";
 import type { Scope } from "@/lib/jobs";
 import { Icon, type IconName } from "./icons";
@@ -25,6 +27,8 @@ const SCOPES: { value: Scope; label: string }[] = [
 export function AppShell({ children }: { children: ReactNode }) {
   const pathname = usePathname();
   const scope = useScope();
+  // Relu à chaque changement de page : suffisant pour savoir si les données sont fraîches.
+  const operations = useOperations(scope, 1, pathname);
 
   const logout = () => {
     fetch("/api/logout", { method: "POST" }).finally(() => {
@@ -93,7 +97,12 @@ export function AppShell({ children }: { children: ReactNode }) {
           })}
         </nav>
 
-        <div className="mt-auto px-2">
+        <div className="mt-auto px-2 space-y-3">
+          {operations && (
+            <p className="text-xs" style={{ color: "rgba(255,255,255,0.5)" }}>
+              Dernière lecture : {operations.lastReadAt ? formatAgo(operations.lastReadAt, operations.at) : "aucune"}
+            </p>
+          )}
           <button
             onClick={logout}
             className="flex items-center gap-2 text-[13px] cursor-pointer hover:text-white transition-colors"

@@ -82,6 +82,7 @@ export type RecapData = {
   ia_sante?: IaSante;
   maj_critiques?: number;
   updates_pending?: number;
+  wp_versions?: { client: string; url: string; version: string }[];
   ia_faible: IAFaibleSite[];
   http_erreur: HttpErrorSite[];
   plugin_frequency: PluginFrequency[];
