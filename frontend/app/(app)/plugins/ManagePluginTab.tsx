@@ -95,6 +95,22 @@ const isCritical = (plugin: InstalledPlugin) => CRITICAL_PLUGINS.includes(plugin
  * Installer, activer / désactiver ou supprimer un plugin. Le mode est choisi par les onglets de la
  * page (le parent remonte le composant à chaque changement : la sélection repart de zéro).
  */
+/**
+ * Double confirmation d'une suppression de plugin (partagée avec l'onglet Mises à jour) : une fenêtre de
+ * confirmation, puis le mot « supprimer » à retaper, pour qu'un clic réflexe ne suffise pas.
+ * `sites` : « 3 sites », ou le nom du site.
+ */
+export function confirmPluginDeletion(pluginName: string, sites: string): boolean {
+  const confirmed = window.confirm(
+    `Supprimer définitivement "${pluginName}" sur ${sites} ?\n\n` +
+      "Le plugin est désactivé puis ses fichiers sont effacés. " +
+      "Cette action est irréversible et s'applique à de vrais sites clients."
+  );
+  if (!confirmed) return false;
+  const typed = window.prompt(`Pour confirmer la suppression sur ${sites}, tape : supprimer`);
+  return typed?.trim().toLowerCase() === "supprimer";
+}
+
 export function ManagePluginTab({
   scope,
   reloadKey,
@@ -112,7 +128,7 @@ export function ManagePluginTab({
   onModeChange: (mode: Mode) => void;
   /** Prévenu quand un job démarre ou se termine : le parent bloque alors ses onglets. */
   onBusyChange?: (busy: boolean) => void;
-  /** Plugin (dossier/fichier.php) à ouvrir, et site à cocher : lien « Supprimer plutôt » des mises à jour. */
+  /** Plugin (dossier/fichier.php) à ouvrir, et site à cocher : lien « Supprimer » de la fiche d'un site. */
   preselect?: { pluginPath: string; url: string | null };
 }) {
   // Liste à part du récap (volumineuse) : chargée à l'ouverture de l'onglet et après chaque rechargement.
@@ -195,17 +211,7 @@ export function ManagePluginTab({
 
   const confirmAction = (plugin: InstalledPlugin, action: Action, count: number): boolean => {
     const sites = plural(count, "site");
-    if (action === "delete") {
-      const confirmed = window.confirm(
-        `Supprimer définitivement "${plugin.plugin_name}" sur ${sites} ?\n\n` +
-          "Le plugin est désactivé puis ses fichiers sont effacés. " +
-          "Cette action est irréversible et s'applique à de vrais sites clients."
-      );
-      if (!confirmed) return false;
-      // Deuxième barrière : retaper un mot, pour qu'un clic réflexe ne suffise pas.
-      const typed = window.prompt(`Pour confirmer la suppression sur ${sites}, tape : supprimer`);
-      return typed?.trim().toLowerCase() === "supprimer";
-    }
+    if (action === "delete") return confirmPluginDeletion(plugin.plugin_name, sites);
     if (action === "deactivate") {
       const critical = isCritical(plugin)
         ? `\n\n⚠️ "${plugin.plugin_name}" est un plugin critique : le désactiver peut casser l'affichage ou la boutique du site.`

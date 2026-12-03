@@ -1,11 +1,11 @@
 "use client";
 
 import axios from "axios";
-import Link from "next/link";
 import { useMemo, useState } from "react";
 import { Card } from "@/components/ui/Card";
-import { errorDetail } from "@/lib/jobs";
+import { errorDetail, useSiteJob, type Scope } from "@/lib/jobs";
 import { BREAKDANCE_STATUS_LABEL, breakdanceJobColor, type BreakdanceInstall } from "./BreakdanceInstall";
+import { confirmPluginDeletion } from "./ManagePluginTab";
 import { API_URL, mutedText, toggleAllIn, toggleIn, type PluginFrequency } from "@/lib/recap";
 
 const MAX_CONSECUTIVE_FAILURES = 5;
@@ -58,6 +58,8 @@ export function UpdatePluginsTab({
   onRiskChange,
   inactiveOnly,
   onInactiveOnlyChange,
+  scope,
+  onChanged,
 }: {
   plugins: PluginFrequency[];
   bd: BreakdanceInstall;
@@ -66,6 +68,9 @@ export function UpdatePluginsTab({
   /** Seulement les sites où le plugin est inactif (lien « Alerte sécurité » du tableau de bord). */
   inactiveOnly: boolean;
   onInactiveOnlyChange: (inactiveOnly: boolean) => void;
+  scope: Scope;
+  /** Recharge le récap (après une suppression : la ligne disparaît). */
+  onChanged: () => void;
 }) {
   const byRisk = useMemo(() => (risk === "tous" ? allPlugins : keepSites(allPlugins, (s) => s.risk === risk)), [allPlugins, risk]);
   const plugins = useMemo(() => (inactiveOnly ? keepSites(byRisk, (s) => s.is_active === false) : byRisk), [byRisk, inactiveOnly]);
@@ -85,6 +90,21 @@ export function UpdatePluginsTab({
     }
     return counts;
   }, [allPlugins]);
+  // Suppression d'un plugin inactif directement depuis sa ligne (même job que l'onglet Supprimer).
+  const [deleting, setDeleting] = useState<{ path: string; name: string; url: string; client: string } | null>(null);
+  const deleteJob = useSiteJob<{ status: string; message?: string }, "delete">({
+    kinds: ["delete"],
+    noun: () => "la suppression",
+    onFinished: onChanged,
+  });
+  const deleteSite = (p: PluginFrequency, site: PluginFrequency["sites"][number]) => {
+    if (!site.plugin_path || deleteJob.running) return;
+    if (!confirmPluginDeletion(p.plugin_name, site.client)) return;
+    setDeleting({ path: site.plugin_path, name: p.plugin_name, url: site.url, client: site.client });
+    void deleteJob.start("delete", "/plugins/delete", { plugin_path: site.plugin_path, urls: [site.url], scope }, [site.url]);
+  };
+  const deleteState = deleting ? deleteJob.sites?.[deleting.url] : undefined;
+
   const [query, setQuery] = useState("");
   const [expanded, setExpanded] = useState<string | null>(null);
   // Sites cochés, par plugin.
@@ -195,6 +215,19 @@ export function UpdatePluginsTab({
           </span>
         </button>
       </div>
+      {/* Bilan de la dernière suppression : la ligne disparaît une fois le récap rechargé. */}
+      {(deleteJob.error || (deleting && deleteJob.finished)) && (
+        <p
+          className="mb-4 text-xs"
+          style={{ color: deleteJob.error || deleteState?.status !== "done" ? "#dc2626" : "#087A61" }}
+        >
+          {deleteJob.error
+            ? deleteJob.error
+            : deleteState?.status === "done"
+              ? `✓ ${deleting?.name} supprimé de ${deleting?.client}.`
+              : `✗ ${deleting?.name} n'a pas pu être supprimé de ${deleting?.client}${deleteState?.message ? ` : ${deleteState.message}` : "."}`}
+        </p>
+      )}
       {(bdRunning || bd.job.error || bdEntries.length > 0) && (
         <div className="mb-4 rounded-lg p-3 space-y-1" style={{ background: "rgba(23,25,28,0.03)" }}>
           <p className="text-xs font-medium" style={{ color: "var(--color-ink)" }}>
@@ -336,16 +369,29 @@ export function UpdatePluginsTab({
                             >
                               inactif
                             </span>
-                            {site.plugin_path && (
-                              <Link
-                                href={`/plugins?onglet=supprimer&plugin=${encodeURIComponent(site.plugin_path)}&site=${encodeURIComponent(site.url)}`}
-                                className="whitespace-nowrap underline"
-                                style={{ color: "#dc2626" }}
-                                title="Un plugin inactif ne sert à rien sur le site : le supprimer retire aussi la faille"
-                              >
-                                Supprimer plutôt
-                              </Link>
-                            )}
+                            {site.plugin_path &&
+                              (deleting?.url === site.url && deleting.path === site.plugin_path && deleteState ? (
+                                <span className="whitespace-nowrap" style={{ color: deleteState.status === "error" ? "#dc2626" : "rgba(23,25,28,0.5)" }}>
+                                  {deleteState.status === "done"
+                                    ? "✓ Supprimé"
+                                    : deleteState.status === "error" || deleteState.status === "skipped"
+                                      ? `✗ ${deleteState.message ?? "Échec de la suppression"}`
+                                      : "Suppression…"}
+                                </span>
+                              ) : (
+                                <button
+                                  onClick={(e) => {
+                                    e.preventDefault(); // dans un <label> : ne pas cocher la case
+                                    deleteSite(p, site);
+                                  }}
+                                  disabled={deleteJob.running}
+                                  className="whitespace-nowrap px-2 py-0.5 rounded border text-[11px] font-semibold cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                                  style={{ color: "#dc2626", borderColor: "rgba(220,38,38,0.3)", background: "#FFFFFF" }}
+                                  title="Un plugin inactif ne sert à rien sur le site : le supprimer retire aussi la faille"
+                                >
+                                  Supprimer
+                                </button>
+                              ))}
                           </>
                         )}
                         <span className="whitespace-nowrap" style={{ color }}>{RISK_LABELS[site.risk] ?? site.risk}</span>

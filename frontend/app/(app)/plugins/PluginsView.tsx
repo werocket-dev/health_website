@@ -42,7 +42,7 @@ export function PluginsView({ scope }: { scope: Scope }) {
   // Job en cours dans Installer / Activer / Supprimer : on ne change pas d'onglet tant qu'il tourne.
   const [busy, setBusy] = useState(false);
 
-  // Changer d'onglet oublie le plugin présélectionné par « Supprimer plutôt ».
+  // Changer d'onglet oublie le plugin présélectionné par le lien « Supprimer » d'une fiche de site.
   const setTab = useCallback(
     (t: Tab) => setParams({ onglet: t === "mises-a-jour" ? null : t, plugin: null, site: null }),
     [setParams]
@@ -56,7 +56,7 @@ export function PluginsView({ scope }: { scope: Scope }) {
       }
     : {};
   const mode = TAB_MODE[tab];
-  // Lien « Supprimer plutôt » des mises à jour : ?plugin=dossier/fichier.php&site=url.
+  // Lien « Supprimer » de la fiche d'un site : ?plugin=dossier/fichier.php&site=url.
   const preselectPlugin = params.get("plugin");
 
   return (
@@ -125,6 +125,8 @@ export function PluginsView({ scope }: { scope: Scope }) {
                 onRiskChange={(r) => setParams({ risque: r === "tous" ? null : RISK_PARAM[r] })}
                 inactiveOnly={params.get("inactifs") === "1"}
                 onInactiveOnlyChange={(v) => setParams({ inactifs: v ? "1" : null })}
+                scope={scope}
+                onChanged={reload}
               />
             </div>
             <div hidden={tab !== "licences"}>
