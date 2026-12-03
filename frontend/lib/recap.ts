@@ -13,6 +13,12 @@ export type PluginSite = {
   client: string;
   url: string;
   risk: string;
+  /** « 11.3.1 → 11.4.0 » (null si l'audit ne l'a pas donnée). */
+  versions?: string | null;
+  /** État du plugin sur le site, lu par l'agent (null : inconnu, site lu par scraping). */
+  is_active?: boolean | null;
+  /** dossier/fichier.php du plugin installé, pour proposer sa suppression. */
+  plugin_path?: string | null;
 };
 
 export type PluginFrequency = {

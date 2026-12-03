@@ -1,8 +1,10 @@
 "use client";
 
 import axios from "axios";
+import Link from "next/link";
 import { useMemo, useState } from "react";
 import { Card } from "@/components/ui/Card";
+import { errorDetail } from "@/lib/jobs";
 import { BREAKDANCE_STATUS_LABEL, breakdanceJobColor, type BreakdanceInstall } from "./BreakdanceInstall";
 import { API_URL, mutedText, toggleAllIn, toggleIn, type PluginFrequency } from "@/lib/recap";
 
@@ -76,6 +78,8 @@ export function UpdatePluginsTab({
   // Sites cochés, par plugin.
   const [selected, setSelected] = useState<Record<string, Set<string>>>({});
   const [updateState, setUpdateState] = useState<Record<string, UpdateState>>({});
+  // Raison de l'échec renvoyée par le serveur (licence refusée, agent injoignable…), par site et plugin.
+  const [updateErrors, setUpdateErrors] = useState<Record<string, string>>({});
   const [notice, setNotice] = useState<string | null>(null);
 
   // Sans recherche : les 15 plugins les plus fréquents. Avec : tous ceux qui correspondent
@@ -122,8 +126,9 @@ export function UpdatePluginsTab({
         await axios.post(`${API_URL}/update-plugin`, { url, plugin_slug: pluginSlug });
         setUpdateState((prev) => ({ ...prev, [key]: "success" }));
         consecutiveFailures = 0;
-      } catch {
+      } catch (e) {
         setUpdateState((prev) => ({ ...prev, [key]: "error" }));
+        setUpdateErrors((prev) => ({ ...prev, [key]: errorDetail(e, "Échec de la mise à jour") }));
         consecutiveFailures += 1;
       }
     }
@@ -266,6 +271,7 @@ export function UpdatePluginsTab({
                   </div>
                   {p.sites.map((site) => {
                     const status = updateState[`${site.url}::${p.plugin_slug}`];
+                    const errorMessage = updateErrors[`${site.url}::${p.plugin_slug}`];
                     const bdJob = bd.sites[site.url];
                     const { color } = riskColor(site.risk);
                     return (
@@ -279,17 +285,51 @@ export function UpdatePluginsTab({
                           checked={sel.has(site.url)}
                           onChange={() => setSelected((prev) => toggleIn(prev, p.plugin_slug, site.url))}
                         />
-                        <span className="flex-1" style={{ color: "var(--color-ink)" }}>
+                        <span className="flex-1 min-w-0 truncate" style={{ color: "var(--color-ink)" }}>
                           {site.client}
                         </span>
-                        <span style={{ color }}>{RISK_LABELS[site.risk] ?? site.risk}</span>
+                        {site.versions && (
+                          <span className="tabular-nums whitespace-nowrap" style={mutedText}>
+                            {site.versions}
+                          </span>
+                        )}
+                        {/* Inactif : ses fichiers restent sur le serveur (une faille peut s'exploiter quand même) ;
+                            s'il ne sert pas, mieux vaut le supprimer que le mettre à jour. */}
+                        {site.is_active === false && (
+                          <>
+                            <span
+                              className="px-1.5 py-0.5 rounded text-[11px] font-medium"
+                              style={{ background: "rgba(23,25,28,0.06)", color: "rgba(23,25,28,0.6)" }}
+                              title="Plugin installé mais désactivé sur ce site"
+                            >
+                              inactif
+                            </span>
+                            {site.plugin_path && (
+                              <Link
+                                href={`/plugins?onglet=supprimer&plugin=${encodeURIComponent(site.plugin_path)}&site=${encodeURIComponent(site.url)}`}
+                                className="whitespace-nowrap underline"
+                                style={{ color: "#dc2626" }}
+                                title="Un plugin inactif ne sert à rien sur le site : le supprimer retire aussi la faille"
+                              >
+                                Supprimer plutôt
+                              </Link>
+                            )}
+                          </>
+                        )}
+                        <span className="whitespace-nowrap" style={{ color }}>{RISK_LABELS[site.risk] ?? site.risk}</span>
                         {status && (
                           <span
+                            className="max-w-[45%] truncate"
+                            title={errorMessage}
                             style={{
                               color: status === "success" ? "#087A61" : status === "error" ? "#dc2626" : "rgba(23,25,28,0.5)",
                             }}
                           >
-                            {status === "loading" ? "..." : status === "success" ? "✓ OK" : "✗ Erreur"}
+                            {status === "loading"
+                              ? "..."
+                              : status === "success"
+                                ? "✓ OK"
+                                : `✗ Erreur${errorMessage ? ` — ${errorMessage}` : ""}`}
                           </span>
                         )}
                         {p.plugin_slug === "breakdance" && bdJob && (

@@ -16,6 +16,9 @@ export type PluginUpdate = {
   versions: string | null;
   message: string | null;
   updatable: boolean;
+  /** État du plugin sur le site, lu par l'agent (null : inconnu). */
+  is_active: boolean | null;
+  plugin_path: string | null;
 };
 
 export type LicenseInfo = { valid: boolean | null; status?: string; expires?: string; plugin_version?: string };

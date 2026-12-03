@@ -325,6 +325,15 @@ export function SiteDrawer({
                     <span className="block font-medium truncate" style={{ color: INK }}>
                       {u.name}
                       {u.versions && <span className="font-normal" style={{ color: MUTED }}> · {u.versions}</span>}
+                      {u.is_active === false && (
+                        <span
+                          className="ml-2 px-1.5 py-0.5 rounded text-[11px] font-medium"
+                          style={{ background: "rgba(23,25,28,0.06)", color: MUTED }}
+                          title="Plugin installé mais désactivé : s'il ne sert pas, mieux vaut le supprimer"
+                        >
+                          inactif
+                        </span>
+                      )}
                     </span>
                     {u.message && (
                       <span className="block text-xs truncate" style={{ color: RISK_COLOR[u.risk] ?? MUTED }} title={u.message}>

@@ -102,6 +102,7 @@ export function ManagePluginTab({
   mode: chosenMode,
   onModeChange,
   onBusyChange,
+  preselect,
 }: {
   scope: Scope;
   reloadKey: number;
@@ -111,6 +112,8 @@ export function ManagePluginTab({
   onModeChange: (mode: Mode) => void;
   /** Prévenu quand un job démarre ou se termine : le parent bloque alors ses onglets. */
   onBusyChange?: (busy: boolean) => void;
+  /** Plugin (dossier/fichier.php) à ouvrir, et site à cocher : lien « Supprimer plutôt » des mises à jour. */
+  preselect?: { pluginPath: string; url: string | null };
 }) {
   // Liste à part du récap (volumineuse) : chargée à l'ouverture de l'onglet et après chaque rechargement.
   const [plugins, setPlugins] = useState<InstalledPlugin[]>([]);
@@ -127,9 +130,12 @@ export function ManagePluginTab({
 
   // Installation en cours dans le mode Installer : les onglets sont bloqués, comme pendant un job ici.
   const [installRunning, setInstallRunning] = useState(false);
-  const [query, setQuery] = useState("");
-  const [expanded, setExpanded] = useState<string | null>(null);
-  const [selected, setSelected] = useState<Record<string, Set<string>>>({});
+  // Recherche réglée sur le dossier du plugin demandé : il est seul dans la liste, déjà déplié.
+  const [query, setQuery] = useState(preselect ? preselect.pluginPath.split("/")[0] : "");
+  const [expanded, setExpanded] = useState<string | null>(preselect?.pluginPath ?? null);
+  const [selected, setSelected] = useState<Record<string, Set<string>>>(
+    preselect?.url ? { [preselect.pluginPath]: new Set([preselect.url]) } : {}
+  );
 
   // Nom du plugin du job affiché ; pour un job repris après un changement de page, son slug.
   const [jobPlugin, setJobPlugin] = useState<string | null>(null);

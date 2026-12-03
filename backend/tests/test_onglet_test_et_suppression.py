@@ -837,6 +837,17 @@ class IaSanteTests(unittest.TestCase):
         self.assertEqual((sante["a_corriger"][0]["pire_capture"], sante["a_corriger"][0]["pire_score"]), ("mobile", 12))
         self.assertEqual((sante["sans_score"], sante["erreur_http"]), (1, 1))
 
+    def test_mises_a_jour_avec_version_et_etat_du_plugin(self):
+        recap = self.main._compute_recap_from_results([
+            {"client": "A", "url": "a", "mises_a_jour": "woocommerce||🔴 WooCommerce (11.3.1 → 11.4.0) - CRITIQUE: faille",
+             "plugins_installed": [{"path": "woocommerce/woocommerce.php", "name": "WooCommerce", "is_active": False}]},
+            # Site lu par scraping : pas de liste de plugins, état inconnu.
+            {"client": "B", "url": "b", "mises_a_jour": "woocommerce||🔴 WooCommerce (10.0 → 11.4.0) - CRITIQUE: faille"},
+        ])
+        a, b = recap["plugin_frequency"][0]["sites"]
+        self.assertEqual((a["versions"], a["is_active"], a["plugin_path"]), ("11.3.1 → 11.4.0", False, "woocommerce/woocommerce.php"))
+        self.assertEqual((b["versions"], b["is_active"], b["plugin_path"]), ("10.0 → 11.4.0", None, None))
+
     def test_themes_inutilises(self):
         theme = lambda slug, **kw: {"slug": slug, "name": slug, "version": "1", "is_active": False, "is_parent_of_active": False, **kw}
         recap = self.main._compute_recap_from_results([
@@ -993,7 +1004,8 @@ class SitesPageTests(TempFiles):
         self.assertEqual((site["captures"]["accueil"]["classe"], site["captures"]["contact"]["classe"]), ("ok", "a_corriger"))
         self.assertTrue(site["php_obsolete"] and site["licence_a_verifier"] and site["maj_critique"])
         self.assertEqual(site["updates"][0], {"slug": "akismet", "name": "Akismet", "risk": "CRITIQUE",
-                                              "versions": "5.0 → 5.3", "message": "faille XSS", "updatable": True})
+                                              "versions": "5.0 → 5.3", "message": "faille XSS", "updatable": True,
+                                              "is_active": None, "plugin_path": None})  # site sans liste de plugins
         self.assertIsNone(site["verdict"])
 
     def test_capture_servie_depuis_les_resultats(self):

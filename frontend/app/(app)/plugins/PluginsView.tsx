@@ -42,7 +42,11 @@ export function PluginsView({ scope }: { scope: Scope }) {
   // Job en cours dans Installer / Activer / Supprimer : on ne change pas d'onglet tant qu'il tourne.
   const [busy, setBusy] = useState(false);
 
-  const setTab = useCallback((t: Tab) => setParams({ onglet: t === "mises-a-jour" ? null : t }), [setParams]);
+  // Changer d'onglet oublie le plugin présélectionné par « Supprimer plutôt ».
+  const setTab = useCallback(
+    (t: Tab) => setParams({ onglet: t === "mises-a-jour" ? null : t, plugin: null, site: null }),
+    [setParams]
+  );
   const onModeChange = useCallback((mode: Mode) => setTab(MODE_TAB[mode]), [setTab]);
 
   const counts: Partial<Record<Tab, number>> = data
@@ -52,6 +56,8 @@ export function PluginsView({ scope }: { scope: Scope }) {
       }
     : {};
   const mode = TAB_MODE[tab];
+  // Lien « Supprimer plutôt » des mises à jour : ?plugin=dossier/fichier.php&site=url.
+  const preselectPlugin = params.get("plugin");
 
   return (
     <div className="px-8 py-7">
@@ -121,13 +127,14 @@ export function PluginsView({ scope }: { scope: Scope }) {
         )}
         {mode && (
           <ManagePluginTab
-            key={mode}
+            key={`${mode}:${preselectPlugin ?? ""}`}
             scope={scope}
             reloadKey={reloadKey}
             onChanged={reload}
             mode={mode}
             onModeChange={onModeChange}
             onBusyChange={setBusy}
+            preselect={preselectPlugin ? { pluginPath: preselectPlugin, url: params.get("site") } : undefined}
           />
         )}
       </div>

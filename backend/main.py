@@ -230,6 +230,21 @@ def _parse_plugin_updates(mises_a_jour: str) -> list[dict]:
         })
     return entries
 
+def _site_plugin_updates(d: dict) -> list[dict]:
+    """Mises à jour en attente du site, avec l'état du plugin installé correspondant (lu par l'agent) :
+    `is_active` (None si inconnu, site lu par scraping) et `plugin_path` (dossier/fichier.php, pour
+    proposer sa suppression). Le slug d'une mise à jour est le nom du dossier du plugin."""
+    installed = {}
+    for p in d.get("plugins_installed") or []:
+        path = p.get("path") or ""
+        if "/" in path:
+            installed.setdefault(path.split("/")[0], p)
+    updates = []
+    for u in _parse_plugin_updates(d.get("mises_a_jour") or ""):
+        plugin = installed.get(u["slug"]) or {}
+        updates.append({**u, "is_active": plugin.get("is_active"), "plugin_path": plugin.get("path")})
+    return updates
+
 def _is_unused_theme(theme: dict) -> bool:
     """Thème supprimable : ni le thème actif, ni le parent du thème actif."""
     return not theme.get("is_active") and not theme.get("is_parent_of_active")
@@ -330,12 +345,15 @@ def _compute_recap_from_results(data: list[dict]) -> dict:
 
     plugin_agg: dict[str, dict] = {}
     for d in data:
-        for p in _parse_plugin_updates(d.get("mises_a_jour") or ""):
+        for p in _site_plugin_updates(d):
             agg = plugin_agg.setdefault(p["slug"], {"plugin_name": p["name"], "sites": {}, "risk_counts": {}})
             # dict clé=url plutôt qu'un set : un site ne doit apparaître qu'une
             # fois par plugin même s'il a plusieurs entrées de MAJ pour lui
             # (ne devrait pas arriver, mais mieux vaut être robuste)
-            agg["sites"][d.get("url")] = {"client": d.get("client"), "url": d.get("url"), "risk": p["risk"]}
+            agg["sites"][d.get("url")] = {
+                "client": d.get("client"), "url": d.get("url"), "risk": p["risk"],
+                "versions": p["versions"], "is_active": p["is_active"], "plugin_path": p["plugin_path"],
+            }
             agg["risk_counts"][p["risk"]] = agg["risk_counts"].get(p["risk"], 0) + 1
     plugin_frequency = sorted(
         [
@@ -805,7 +823,7 @@ def _site_overview(d: dict, verdicts: dict, scope: str) -> dict:
         "theme": d.get("theme"),
         "methode": d.get("methode"),
         "updates_count": d.get("updates_count") or 0,
-        "updates": _parse_plugin_updates(d.get("mises_a_jour") or ""),
+        "updates": _site_plugin_updates(d),
         "maj_critique": "🔴" in (d.get("mises_a_jour") or ""),
         "licenses": d.get("licenses") or {},
         "licence_a_verifier": bool(breakdance) and breakdance.get("valid") is not True,
