@@ -1,7 +1,7 @@
 "use client";
 
 import axios from "axios";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Card } from "@/components/ui/Card";
 import { errorDetail, useSiteJob, type Scope } from "@/lib/jobs";
 import { BREAKDANCE_STATUS_LABEL, breakdanceJobColor, type BreakdanceInstall } from "./BreakdanceInstall";
@@ -60,6 +60,7 @@ export function UpdatePluginsTab({
   onInactiveOnlyChange,
   scope,
   onChanged,
+  onBusyChange,
 }: {
   plugins: PluginFrequency[];
   bd: BreakdanceInstall;
@@ -71,6 +72,8 @@ export function UpdatePluginsTab({
   scope: Scope;
   /** Recharge le récap (après une suppression : la ligne disparaît). */
   onChanged: () => void;
+  /** Prévenu quand une suppression lancée d'ici démarre ou se termine : la page bloque alors ses onglets. */
+  onBusyChange: (busy: boolean) => void;
 }) {
   const byRisk = useMemo(() => (risk === "tous" ? allPlugins : keepSites(allPlugins, (s) => s.risk === risk)), [allPlugins, risk]);
   const plugins = useMemo(() => (inactiveOnly ? keepSites(byRisk, (s) => s.is_active === false) : byRisk), [byRisk, inactiveOnly]);
@@ -96,7 +99,11 @@ export function UpdatePluginsTab({
     kinds: ["delete"],
     noun: () => "la suppression",
     onFinished: onChanged,
+    resume: false, // un job de suppression repris l'est par l'onglet Supprimer, pas en double ici
   });
+  useEffect(() => {
+    onBusyChange(deleteJob.running);
+  }, [deleteJob.running, onBusyChange]);
   const deleteSite = (p: PluginFrequency, site: PluginFrequency["sites"][number]) => {
     if (!site.plugin_path || deleteJob.running) return;
     if (!confirmPluginDeletion(p.plugin_name, site.client)) return;
@@ -107,6 +114,8 @@ export function UpdatePluginsTab({
 
   const [query, setQuery] = useState("");
   const [expanded, setExpanded] = useState<string | null>(null);
+  // Filtre « Inactifs » : tout est déplié d'office, on peut replier plugin par plugin.
+  const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   // Sites cochés, par plugin.
   const [selected, setSelected] = useState<Record<string, Set<string>>>({});
   const [updateState, setUpdateState] = useState<Record<string, UpdateState>>({});
@@ -155,6 +164,12 @@ export function UpdatePluginsTab({
       }
       const key = `${url}::${pluginSlug}`;
       setUpdateState((prev) => ({ ...prev, [key]: "loading" }));
+      // Nouvel essai : le message du précédent (erreur ou « Déjà à jour ») ne vaut plus.
+      setUpdateErrors((prev) => {
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      });
       try {
         const { data } = await axios.post<{ message?: string }>(`${API_URL}/update-plugin`, { url, plugin_slug: pluginSlug });
         setUpdateState((prev) => ({ ...prev, [key]: "success" }));
@@ -276,7 +291,7 @@ export function UpdatePluginsTab({
       <div className="space-y-1.5">
         {view.map((p) => {
           // Filtre « Inactifs » : peu de lignes, toutes dépliées pour voir directement les sites concernés.
-          const isExpanded = inactiveOnly || expanded === p.plugin_slug;
+          const isExpanded = inactiveOnly ? !collapsed.has(p.plugin_slug) : expanded === p.plugin_slug;
           const sel = selected[p.plugin_slug] ?? new Set<string>();
           const urls = p.sites.map((s) => s.url);
           const allSelected = urls.length > 0 && urls.every((u) => sel.has(u));
@@ -285,7 +300,16 @@ export function UpdatePluginsTab({
           return (
             <div key={p.plugin_slug} className="rounded overflow-hidden" style={{ background: "rgba(23,25,28,0.02)" }}>
               <button
-                onClick={() => setExpanded(isExpanded ? null : p.plugin_slug)}
+                onClick={() =>
+                  inactiveOnly
+                    ? setCollapsed((prev) => {
+                        const next = new Set(prev);
+                        if (next.has(p.plugin_slug)) next.delete(p.plugin_slug);
+                        else next.add(p.plugin_slug);
+                        return next;
+                      })
+                    : setExpanded(isExpanded ? null : p.plugin_slug)
+                }
                 className="w-full flex items-center justify-between text-sm py-1.5 px-3 cursor-pointer"
               >
                 <span className="font-medium" style={{ color: "var(--color-ink)" }}>

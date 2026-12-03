@@ -40,7 +40,10 @@ export function PluginsView({ scope }: { scope: Scope }) {
   // Installation de Breakdance : lancée depuis « Mises à jour » (site en erreur) ou « Licences Breakdance ».
   const bd = useBreakdanceInstall(reload, scope);
   // Job en cours dans Installer / Activer / Supprimer : on ne change pas d'onglet tant qu'il tourne.
-  const [busy, setBusy] = useState(false);
+  // Suppression lancée depuis une ligne de Mises à jour : même blocage des onglets.
+  const [manageBusy, setManageBusy] = useState(false);
+  const [inlineDeleteBusy, setInlineDeleteBusy] = useState(false);
+  const busy = manageBusy || inlineDeleteBusy;
 
   // Changer d'onglet oublie le plugin présélectionné par le lien « Supprimer » d'une fiche de site.
   const setTab = useCallback(
@@ -127,6 +130,7 @@ export function PluginsView({ scope }: { scope: Scope }) {
                 onInactiveOnlyChange={(v) => setParams({ inactifs: v ? "1" : null })}
                 scope={scope}
                 onChanged={reload}
+                onBusyChange={setInlineDeleteBusy}
               />
             </div>
             <div hidden={tab !== "licences"}>
@@ -142,7 +146,7 @@ export function PluginsView({ scope }: { scope: Scope }) {
             onChanged={reload}
             mode={mode}
             onModeChange={onModeChange}
-            onBusyChange={setBusy}
+            onBusyChange={setManageBusy}
             preselect={preselectPlugin ? { pluginPath: preselectPlugin, url: params.get("site") } : undefined}
           />
         )}

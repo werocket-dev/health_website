@@ -146,8 +146,10 @@ export function ManagePluginTab({
 
   // Installation en cours dans le mode Installer : les onglets sont bloqués, comme pendant un job ici.
   const [installRunning, setInstallRunning] = useState(false);
-  // Recherche réglée sur le dossier du plugin demandé : il est seul dans la liste, déjà déplié.
-  const [query, setQuery] = useState(preselect ? preselect.pluginPath.split("/")[0] : "");
+  // Plugin demandé (lien « Supprimer » d'une fiche de site) : seul dans la liste, déjà déplié, jusqu'à ce
+  // qu'on cherche autre chose ou qu'on demande tous les plugins.
+  const [onlyPath, setOnlyPath] = useState<string | null>(preselect?.pluginPath ?? null);
+  const [query, setQuery] = useState("");
   const [expanded, setExpanded] = useState<string | null>(preselect?.pluginPath ?? null);
   const [selected, setSelected] = useState<Record<string, Set<string>>>(
     preselect?.url ? { [preselect.pluginPath]: new Set([preselect.url]) } : {}
@@ -188,6 +190,7 @@ export function ManagePluginTab({
   // Sans recherche : tous les plugins (la liste défile). Avec : par nom de plugin, ou par site
   // (alors seuls les sites correspondants sont listés).
   const view = useMemo(() => {
+    if (onlyPath) return plugins.filter((p) => p.plugin_path === onlyPath);
     const q = query.trim().toLowerCase();
     if (!q) return plugins;
     return plugins.flatMap((p) => {
@@ -197,7 +200,7 @@ export function ManagePluginTab({
         : p.sites.filter((s) => s.client.toLowerCase().includes(q) || s.url.toLowerCase().includes(q));
       return sites.length === 0 ? [] : [{ ...p, sites, sites_count: sites.length }];
     });
-  }, [plugins, query]);
+  }, [plugins, query, onlyPath]);
 
   const toggleAll = (path: string, urls: string[], all: boolean) =>
     setSelected((prev) => {
@@ -295,14 +298,25 @@ export function ManagePluginTab({
           <input
             type="search"
             value={query}
-            onChange={(e) => setQuery(e.target.value)}
+            onChange={(e) => {
+              setQuery(e.target.value);
+              setOnlyPath(null);
+            }}
             placeholder="Rechercher un plugin ou un site (nom, URL)…"
             className="w-full mb-4 px-3 py-2 rounded-lg border text-sm"
             style={{ borderColor: "rgba(23,25,28,0.15)", color: "var(--color-ink)" }}
           />
+          {onlyPath && (
+            <p className="text-xs mb-3" style={mutedText}>
+              Seul le plugin demandé est affiché.{" "}
+              <button onClick={() => setOnlyPath(null)} className="underline cursor-pointer" style={{ color: "var(--color-ink)" }}>
+                Afficher tous les plugins
+              </button>
+            </p>
+          )}
           {view.length === 0 && (
             <p className="text-sm" style={mutedText}>
-              Aucun plugin ni site ne correspond à cette recherche.
+              {onlyPath ? "Ce plugin n'est plus installé sur le périmètre affiché." : "Aucun plugin ni site ne correspond à cette recherche."}
             </p>
           )}
           <div className="max-h-[32rem] overflow-y-auto space-y-1.5">

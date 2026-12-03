@@ -669,6 +669,17 @@ class ApiTests(TempFiles):
             r = self.post("/api/update-plugin", body)
         self.assertEqual(r.status_code, 400)
         self.assertIn("silencieusement", r.json()["detail"])
+        # Plugin introuvable après relecture (slug inconnu, plugin retiré) : pas de faux « Déjà à jour ».
+        vide = lambda url: {"success": True, "updates_needed": [], "plugins_installed": []}
+        with mock.patch.object(self.main, "update_plugin_via_agent", failing), mock.patch.object(self.main, "refresh_site_in_results", vide):
+            self.assertEqual(self.post("/api/update-plugin", body).status_code, 400)
+        # Site qui bloque (403) : pas de relecture, une requête de plus aggraverait le risque de bannissement.
+        bloque = lambda url, slug: {"success": False, "error": "Accès refusé (HTTP 403)"}
+        relectures = []
+        with mock.patch.object(self.main, "update_plugin_via_agent", bloque), \
+             mock.patch.object(self.main, "refresh_site_in_results", lambda url: relectures.append(url) or relu(url)):
+            self.assertEqual(self.post("/api/update-plugin", body).status_code, 400)
+        self.assertEqual(relectures, [])
 
     def test_suppression_validations(self):
         ok = {"plugin_path": "akismet/akismet.php", "urls": ["https://a.fr"]}
@@ -863,6 +874,16 @@ class IaSanteTests(unittest.TestCase):
         a, b = recap["plugin_frequency"][0]["sites"]
         self.assertEqual(recap["plugins_inactifs"], [{"client": "A", "url": "a", "plugins": [
             {"name": "WooCommerce", "path": "woocommerce/woocommerce.php", "version": None}]}])
+        # Rapprochement par le slug déclaré par l'agent, même si le dossier diffère ; un plugin d'un seul
+        # fichier (non supprimable depuis l'interface) n'a pas de chemin et n'est pas listé.
+        recap = self.main._compute_recap_from_results([{"client": "C", "url": "c",
+            "mises_a_jour": "foo-pro||🔴 Foo (1 → 2) - CRITIQUE: x, hello||🟡 Hello (1 → 2) - MOYEN: y",
+            "plugins_installed": [{"slug": "foo-pro", "path": "foo-premium/foo.php", "name": "Foo", "is_active": False},
+                                  {"slug": "hello", "path": "hello.php", "name": "Hello", "is_active": False}]}])
+        sites = {p["plugin_slug"]: p["sites"][0] for p in recap["plugin_frequency"]}
+        self.assertEqual((sites["foo-pro"]["is_active"], sites["foo-pro"]["plugin_path"]), (False, "foo-premium/foo.php"))
+        self.assertEqual((sites["hello"]["is_active"], sites["hello"]["plugin_path"]), (False, None))
+        self.assertEqual([p["path"] for p in recap["plugins_inactifs"][0]["plugins"]], ["foo-premium/foo.php"])
         self.assertEqual((a["versions"], a["is_active"], a["plugin_path"]), ("11.3.1 → 11.4.0", False, "woocommerce/woocommerce.php"))
         self.assertEqual((b["versions"], b["is_active"], b["plugin_path"]), ("10.0 → 11.4.0", None, None))
 

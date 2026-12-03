@@ -72,6 +72,7 @@ export function useResumeJob(kinds: string[], resume: (jobId: string, kind: stri
   });
   const wanted = kinds.join(",");
   useEffect(() => {
+    if (!wanted) return; // aucun type de job à reprendre
     let cancelled = false;
     axios
       .get<{ job_id: string | null; kind: string | null }>(`${API_URL}/jobs/current`)
@@ -106,6 +107,8 @@ export function useSiteJob<S extends { status: string }, K extends string>(optio
   noun: (kind: K) => string;
   /** Chemin de suivi du job (par défaut `/plugins/jobs/{id}`). */
   pollPath?: (jobId: string) => string;
+  /** false : ne pas reprendre à l'ouverture un job déjà lancé (un autre composant s'en charge). */
+  resume?: boolean;
 }) {
   const [sites, setSites] = useState<Record<string, S> | null>(null);
   const [kind, setKind] = useState<K | null>(null);
@@ -175,7 +178,7 @@ export function useSiteJob<S extends { status: string }, K extends string>(optio
     return follow(jobId, k);
   };
 
-  useResumeJob(options.kinds, (jobId, k) => void follow(jobId, k as K, true));
+  useResumeJob(options.resume === false ? [] : options.kinds, (jobId, k) => void follow(jobId, k as K, true));
 
   return { sites, kind, running, finished, error, abortReason, start };
 }

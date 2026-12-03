@@ -231,7 +231,8 @@ function buildToDos(data: RecapData, latestWp: string | null): ToDo[] {
   if (exposed.length) {
     rows.push({
       level: "urgent",
-      title: `Alerte sécurité : ${plural(exposed.length, "plugin inactif", "plugins inactifs")} avec une faille critique`,
+      // Un même plugin sur plusieurs sites compte une fois : « 1 plugin inactif … sur 4 sites ».
+      title: `Alerte sécurité : ${plural(new Set(exposed.map((e) => e.plugin)).size, "plugin inactif", "plugins inactifs")} avec une faille critique`,
       detail: `${someNames(exposed.map((e) => e.plugin))} sur ${plural(new Set(exposed.map((e) => e.url)).size, "site")}`,
       where: "Plugins › Mises à jour, critiques inactifs",
       action: "Voir",
@@ -359,7 +360,7 @@ function buildToDos(data: RecapData, latestWp: string | null): ToDo[] {
 
   const inactive = data.plugins_inactifs ?? [];
   if (inactive.length) {
-    const count = inactive.reduce((n, s) => n + s.plugins.length, 0);
+    const count = new Set(inactive.flatMap((s) => s.plugins.map((p) => p.path))).size; // plugins distincts
     rows.push({
       level: "info",
       title: `${plural(count, "plugin inactif", "plugins inactifs")} sur ${plural(inactive.length, "site")}`,

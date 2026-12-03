@@ -230,27 +230,38 @@ def _parse_plugin_updates(mises_a_jour: str) -> list[dict]:
         })
     return entries
 
+def _installed_by_slug(plugins_installed: list | None) -> dict:
+    """Plugins installés, retrouvables par le slug déclaré par l'agent ou, à défaut, par leur dossier."""
+    index = {}
+    for p in plugins_installed or []:
+        for key in (p.get("slug"), (p.get("path") or "").split("/")[0]):
+            if key:
+                index.setdefault(key, p)
+    return index
+
+def _deletable_path(plugin: dict) -> Optional[str]:
+    """Chemin dossier/fichier.php du plugin, seulement s'il est supprimable (même règle que /plugins/delete)."""
+    path = plugin.get("path") or ""
+    return path if _PLUGIN_PATH_RE.match(path) and path.split("/")[0] != AGENT_PLUGIN_FOLDER else None
+
 def _site_plugin_updates(d: dict) -> list[dict]:
     """Mises à jour en attente du site, avec l'état du plugin installé correspondant (lu par l'agent) :
-    `is_active` (None si inconnu, site lu par scraping) et `plugin_path` (dossier/fichier.php, pour
-    proposer sa suppression). Le slug d'une mise à jour est le nom du dossier du plugin."""
-    installed = {}
-    for p in d.get("plugins_installed") or []:
-        path = p.get("path") or ""
-        if "/" in path:
-            installed.setdefault(path.split("/")[0], p)
+    `is_active` (None si inconnu, site lu par scraping) et `plugin_path` (dossier/fichier.php, None si
+    le plugin ne peut pas être supprimé depuis l'interface)."""
+    installed = _installed_by_slug(d.get("plugins_installed"))
     updates = []
     for u in _parse_plugin_updates(d.get("mises_a_jour") or ""):
         plugin = installed.get(u["slug"]) or {}
-        updates.append({**u, "is_active": plugin.get("is_active"), "plugin_path": plugin.get("path")})
+        updates.append({**u, "is_active": plugin.get("is_active"), "plugin_path": _deletable_path(plugin) if plugin else None})
     return updates
 
 def _inactive_plugins(d: dict) -> list[dict]:
     """Plugins installés mais désactivés (lus par l'agent ; l'agent WeRocket lui-même n'est jamais listé)."""
+    # Seulement ceux qu'on peut supprimer depuis l'interface (même règle que l'onglet Supprimer).
     return [
-        {"name": p.get("name") or p.get("path"), "path": p.get("path"), "version": p.get("version")}
+        {"name": p.get("name") or path, "path": path, "version": p.get("version")}
         for p in d.get("plugins_installed") or []
-        if p.get("is_active") is False and (p.get("path") or "").split("/")[0] != AGENT_PLUGIN_FOLDER
+        if p.get("is_active") is False and (path := _deletable_path(p))
     ]
 
 def _is_unused_theme(theme: dict) -> bool:
@@ -551,17 +562,21 @@ async def update_plugin(request: Request, body: PluginUpdateRequest):
             print(f"[audit] ❌ update-plugin sans effet pour {body.url} ({body.plugin_slug}): mise à jour toujours en attente")
             raise HTTPException(status_code=400, detail="Mise à jour non appliquée (toujours en attente sur le site)")
         return PluginUpdateResponse(success=True, message=result.get('message', 'Plugin mis à jour avec succès'))
+    error = result.get('error', 'Erreur inconnue')
     # Échec : la mise à jour affichée vient peut-être d'une lecture périmée (plugin déjà mis à jour entre-temps,
-    # par exemple automatiquement par WordPress). On relit le site : si elle n'est plus en attente, le plugin
-    # est à jour, et la liste se corrige au prochain chargement.
-    refresh = await asyncio.to_thread(refresh_site_in_results, body.url)
-    if refresh.get('success') and not any(u.split('||', 1)[0] == body.plugin_slug for u in refresh.get('updates_needed', [])):
-        version = next((p.get('version') for p in refresh.get('plugins_installed') or []
-                        if (p.get('path') or '').split('/')[0] == body.plugin_slug), None)
-        print(f"[audit] ✅ update-plugin : {body.plugin_slug} déjà à jour sur {body.url} ({version})")
-        return PluginUpdateResponse(success=True, message=f"Déjà à jour ({version})" if version else "Déjà à jour")
-    print(f"[audit] ❌ update-plugin échoué pour {body.url} ({body.plugin_slug}): {result.get('error')}")
-    raise HTTPException(status_code=400, detail=result.get('error', 'Erreur inconnue'))
+    # par exemple automatiquement par WordPress). On relit le site — sauf s'il bloque ou ne répond pas : une
+    # requête de plus ne ferait qu'augmenter le risque de bannissement. « Déjà à jour » seulement si le plugin
+    # est bien installé et n'a plus de mise à jour en attente.
+    if job_guard.classify_error(error) == "other":
+        refresh = await asyncio.to_thread(refresh_site_in_results, body.url)
+        plugin = _installed_by_slug(refresh.get('plugins_installed')).get(body.plugin_slug) if refresh.get('success') else None
+        pending = _parse_plugin_updates(", ".join(refresh.get('updates_needed') or []))
+        if plugin and not any(body.plugin_slug in (u["slug"], u["name"]) for u in pending):
+            version = plugin.get('version')
+            print(f"[audit] ✅ update-plugin : {body.plugin_slug} déjà à jour sur {body.url} ({version})")
+            return PluginUpdateResponse(success=True, message=f"Déjà à jour ({version})" if version else "Déjà à jour")
+    print(f"[audit] ❌ update-plugin échoué pour {body.url} ({body.plugin_slug}): {error}")
+    raise HTTPException(status_code=400, detail=error)
 
 @app.post("/api/delete-theme", response_model=ThemeDeleteResponse, dependencies=[Depends(require_api_key)])
 async def delete_theme(request: Request, body: ThemeDeleteRequest):
