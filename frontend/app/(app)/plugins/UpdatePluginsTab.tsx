@@ -78,7 +78,8 @@ export function UpdatePluginsTab({
   // Sites cochés, par plugin.
   const [selected, setSelected] = useState<Record<string, Set<string>>>({});
   const [updateState, setUpdateState] = useState<Record<string, UpdateState>>({});
-  // Raison de l'échec renvoyée par le serveur (licence refusée, agent injoignable…), par site et plugin.
+  // Message du serveur par site et plugin : raison d'un échec (licence refusée, agent injoignable…), ou
+  // « Déjà à jour (x.y) » quand le plugin l'était déjà.
   const [updateErrors, setUpdateErrors] = useState<Record<string, string>>({});
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -123,8 +124,10 @@ export function UpdatePluginsTab({
       const key = `${url}::${pluginSlug}`;
       setUpdateState((prev) => ({ ...prev, [key]: "loading" }));
       try {
-        await axios.post(`${API_URL}/update-plugin`, { url, plugin_slug: pluginSlug });
+        const { data } = await axios.post<{ message?: string }>(`${API_URL}/update-plugin`, { url, plugin_slug: pluginSlug });
         setUpdateState((prev) => ({ ...prev, [key]: "success" }));
+        // « Déjà à jour (3.8.0) » : le plugin l'était avant le clic (lecture périmée), on le dit.
+        if (data?.message?.startsWith("Déjà à jour")) setUpdateErrors((prev) => ({ ...prev, [key]: data.message as string }));
         consecutiveFailures = 0;
       } catch (e) {
         setUpdateState((prev) => ({ ...prev, [key]: "error" }));
@@ -328,7 +331,7 @@ export function UpdatePluginsTab({
                             {status === "loading"
                               ? "..."
                               : status === "success"
-                                ? "✓ OK"
+                                ? `✓ ${errorMessage ?? "OK"}`
                                 : `✗ Erreur${errorMessage ? ` — ${errorMessage}` : ""}`}
                           </span>
                         )}

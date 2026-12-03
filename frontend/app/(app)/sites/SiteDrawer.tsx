@@ -1,6 +1,7 @@
 "use client";
 
 import axios from "axios";
+import Link from "next/link";
 import { useEffect, useState, type ReactNode } from "react";
 import { API_URL, errorDetail, type Scope } from "@/lib/jobs";
 import { formatDateTime } from "@/lib/format";
@@ -353,6 +354,39 @@ export function SiteDrawer({
             </ul>
           )}
         </Section>
+
+        {site.inactive_plugins.length > 0 && (
+          <Section title={`Plugins inactifs (${site.inactive_plugins.length})`}>
+            <p className="text-xs mb-3" style={{ color: MUTED }}>
+              Installés mais désactivés : s&apos;ils ne servent pas, mieux vaut les supprimer (leurs fichiers restent sur le
+              serveur, une faille peut s&apos;y exploiter).
+            </p>
+            <ul className="space-y-2">
+              {site.inactive_plugins.map((p) => {
+                const update = site.updates.find((u) => u.plugin_path === p.path);
+                return (
+                  <li key={p.path} className="flex items-center gap-3 text-sm">
+                    <span className="flex-1 min-w-0 truncate" style={{ color: INK }}>
+                      {p.name} {p.version && <span style={{ color: MUTED }}>{p.version}</span>}
+                      {update?.risk === "CRITIQUE" && (
+                        <span className="ml-2 text-[11px] font-semibold" style={{ color: RED }}>
+                          faille critique
+                        </span>
+                      )}
+                    </span>
+                    <Link
+                      href={`/plugins?onglet=supprimer&plugin=${encodeURIComponent(p.path)}&site=${encodeURIComponent(site.url)}`}
+                      className="shrink-0 px-2.5 py-1 rounded-md text-xs font-semibold border"
+                      style={{ color: RED, borderColor: "rgba(220,38,38,0.3)", background: "#FFFFFF" }}
+                    >
+                      Supprimer
+                    </Link>
+                  </li>
+                );
+              })}
+            </ul>
+          </Section>
+        )}
 
         {Object.keys(site.licenses).length > 0 && (
           <Section title="Licences">

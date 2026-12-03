@@ -21,6 +21,9 @@ export type PluginSite = {
   plugin_path?: string | null;
 };
 
+/** Plugin installé mais désactivé sur un site (l'agent WeRocket n'est jamais listé). */
+export type InactivePlugin = { name: string; path: string; version: string | null };
+
 export type PluginFrequency = {
   plugin_slug: string;
   plugin_name: string;
@@ -96,6 +99,8 @@ export type RecapData = {
   methode_counts: Record<string, number>;
   breakdance_licenses_a_verifier: BreakdanceLicenseSite[];
   sites_trop_de_themes: TooManyThemesSite[];
+  /** Sites ayant des plugins désactivés (absent du récap de secours PocketBase). */
+  plugins_inactifs?: { client: string; url: string; plugins: InactivePlugin[] }[];
   last_audit_finished_at: string | null;
 };
 

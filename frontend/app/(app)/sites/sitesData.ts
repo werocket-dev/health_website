@@ -1,6 +1,6 @@
 // Données de la page Sites (/api/sites/overview) et règles de filtre, partagées par le tableau et la fiche.
 
-import { isUnusedTheme, type ThemeInfo } from "@/lib/recap";
+import { isUnusedTheme, type InactivePlugin, type ThemeInfo } from "@/lib/recap";
 import { isWordPressOutdated } from "@/lib/wordpress";
 
 export type Capture = "accueil" | "contact" | "mobile";
@@ -45,6 +45,8 @@ export type SiteOverview = {
   licenses: Record<string, LicenseInfo>;
   licence_a_verifier: boolean;
   themes: ThemeInfo[];
+  /** Plugins installés mais désactivés (lus par l'agent). */
+  inactive_plugins: InactivePlugin[];
   refreshed_at: string | null;
 };
 
@@ -59,7 +61,8 @@ export type Filter =
   | "licence"
   | "php-obsolete"
   | "wp-a-mettre-a-jour"
-  | "themes-inutilises";
+  | "themes-inutilises"
+  | "plugins-inactifs";
 
 export const FILTERS: { id: Filter; label: string }[] = [
   { id: "tous", label: "Tous" },
@@ -71,6 +74,7 @@ export const FILTERS: { id: Filter; label: string }[] = [
   { id: "php-obsolete", label: "PHP obsolète" },
   { id: "wp-a-mettre-a-jour", label: "WordPress à mettre à jour" },
   { id: "themes-inutilises", label: "Thèmes inutilisés" },
+  { id: "plugins-inactifs", label: "Plugins inactifs" },
 ];
 
 /** Au moins un thème ni actif ni parent du thème actif : il se supprime depuis la fiche du site. */
@@ -111,6 +115,8 @@ export function matchesFilter(s: SiteOverview, filter: Filter, latestWp: string 
       return isWordPressOutdated(s.wp_version, latestWp);
     case "themes-inutilises":
       return hasUnusedThemes(s);
+    case "plugins-inactifs":
+      return s.inactive_plugins.length > 0;
   }
 }
 

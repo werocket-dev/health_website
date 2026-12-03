@@ -223,6 +223,22 @@ function buildToDos(data: RecapData, latestWp: string | null): ToDo[] {
   const rows: ToDo[] = [];
   const ia = data.ia_sante;
 
+  // Plugin inactif avec une faille critique : personne ne le regarde, mais ses fichiers sont sur le serveur et la
+  // faille reste exploitable. Le supprimer règle le problème (le mettre à jour ne sert à rien s'il est inutile).
+  const exposed = data.plugin_frequency.flatMap((p) =>
+    p.sites.filter((s) => s.risk === "CRITIQUE" && s.is_active === false).map((s) => ({ plugin: p.plugin_name, url: s.url }))
+  );
+  if (exposed.length) {
+    rows.push({
+      level: "urgent",
+      title: `Alerte sécurité : ${plural(exposed.length, "plugin inactif", "plugins inactifs")} avec une faille critique`,
+      detail: `${someNames(exposed.map((e) => e.plugin))} sur ${plural(new Set(exposed.map((e) => e.url)).size, "site")}`,
+      where: "Plugins › Mises à jour, critiques",
+      action: "Supprimer",
+      href: "/plugins?risque=critique",
+    });
+  }
+
   const broken = ia?.a_corriger ?? [];
   if (broken.length) {
     const one = broken.length === 1 ? broken[0] : null;
@@ -338,6 +354,19 @@ function buildToDos(data: RecapData, latestWp: string | null): ToDo[] {
       where: themes.length === 1 ? "Fiche du site" : "Sites, filtré",
       action: "Nettoyer",
       href: sitesLink("themes-inutilises", themes.length === 1 ? themes[0].url : undefined),
+    });
+  }
+
+  const inactive = data.plugins_inactifs ?? [];
+  if (inactive.length) {
+    const count = inactive.reduce((n, s) => n + s.plugins.length, 0);
+    rows.push({
+      level: "info",
+      title: `${plural(count, "plugin inactif", "plugins inactifs")} sur ${plural(inactive.length, "site")}`,
+      detail: someNames(inactive.flatMap((s) => s.plugins.map((p) => p.name))),
+      where: inactive.length === 1 ? "Fiche du site" : "Sites, filtré",
+      action: "Voir",
+      href: sitesLink("plugins-inactifs", inactive.length === 1 ? inactive[0].url : undefined),
     });
   }
 

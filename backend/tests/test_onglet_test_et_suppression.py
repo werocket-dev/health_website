@@ -654,6 +654,22 @@ class ApiTests(TempFiles):
         self.assertFalse(self.main._audit_progress["_locked"])
 
     # --- suppression ---------------------------------------------------------------------
+    def test_mise_a_jour_en_echec_mais_plugin_deja_a_jour(self):
+        failing = lambda url, slug: {"success": False, "error": "La mise à jour a échoué silencieusement. (HTTP 500)"}
+        body = {"url": "https://a.fr", "plugin_slug": "werocket-agent"}
+        # Relu : plus de mise à jour en attente (WordPress l'a faite entre-temps) → succès « Déjà à jour ».
+        relu = lambda url: {"success": True, "updates_needed": [],
+                            "plugins_installed": [{"path": "werocket-agent/werocket-agent.php", "version": "3.8.0"}]}
+        with mock.patch.object(self.main, "update_plugin_via_agent", failing), mock.patch.object(self.main, "refresh_site_in_results", relu):
+            r = self.post("/api/update-plugin", body)
+        self.assertEqual((r.status_code, r.json()["message"]), (200, "Déjà à jour (3.8.0)"))
+        # Toujours en attente après relecture : l'erreur de l'agent est renvoyée telle quelle.
+        encore = lambda url: {"success": True, "updates_needed": ["werocket-agent||🟡 WeRocket Agent (3.6.0 → 3.8.0)"]}
+        with mock.patch.object(self.main, "update_plugin_via_agent", failing), mock.patch.object(self.main, "refresh_site_in_results", encore):
+            r = self.post("/api/update-plugin", body)
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("silencieusement", r.json()["detail"])
+
     def test_suppression_validations(self):
         ok = {"plugin_path": "akismet/akismet.php", "urls": ["https://a.fr"]}
         for path, body, expected in ((p, b, e) for p in ("/api/plugins/delete", "/api/plugins/deactivate", "/api/plugins/activate") for b, e in (
@@ -845,6 +861,8 @@ class IaSanteTests(unittest.TestCase):
             {"client": "B", "url": "b", "mises_a_jour": "woocommerce||🔴 WooCommerce (10.0 → 11.4.0) - CRITIQUE: faille"},
         ])
         a, b = recap["plugin_frequency"][0]["sites"]
+        self.assertEqual(recap["plugins_inactifs"], [{"client": "A", "url": "a", "plugins": [
+            {"name": "WooCommerce", "path": "woocommerce/woocommerce.php", "version": None}]}])
         self.assertEqual((a["versions"], a["is_active"], a["plugin_path"]), ("11.3.1 → 11.4.0", False, "woocommerce/woocommerce.php"))
         self.assertEqual((b["versions"], b["is_active"], b["plugin_path"]), ("10.0 → 11.4.0", None, None))
 

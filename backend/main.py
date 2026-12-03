@@ -245,6 +245,14 @@ def _site_plugin_updates(d: dict) -> list[dict]:
         updates.append({**u, "is_active": plugin.get("is_active"), "plugin_path": plugin.get("path")})
     return updates
 
+def _inactive_plugins(d: dict) -> list[dict]:
+    """Plugins installés mais désactivés (lus par l'agent ; l'agent WeRocket lui-même n'est jamais listé)."""
+    return [
+        {"name": p.get("name") or p.get("path"), "path": p.get("path"), "version": p.get("version")}
+        for p in d.get("plugins_installed") or []
+        if p.get("is_active") is False and (p.get("path") or "").split("/")[0] != AGENT_PLUGIN_FOLDER
+    ]
+
 def _is_unused_theme(theme: dict) -> bool:
     """Thème supprimable : ni le thème actif, ni le parent du thème actif."""
     return not theme.get("is_active") and not theme.get("is_parent_of_active")
@@ -420,6 +428,13 @@ def _compute_recap_from_results(data: list[dict]) -> dict:
         "methode_counts": methode_counts,
         "breakdance_licenses_a_verifier": breakdance_licenses_a_verifier,
         "sites_trop_de_themes": sites_trop_de_themes,
+        # Sites ayant des plugins désactivés : souvent inutiles, à supprimer (surtout s'ils ont une faille).
+        "plugins_inactifs": [
+            {"client": d.get("client"), "url": d.get("url"), "plugins": inactive}
+            for d in data
+            for inactive in [_inactive_plugins(d)]
+            if inactive
+        ],
     }
 
 # ============================================================================
@@ -536,6 +551,15 @@ async def update_plugin(request: Request, body: PluginUpdateRequest):
             print(f"[audit] ❌ update-plugin sans effet pour {body.url} ({body.plugin_slug}): mise à jour toujours en attente")
             raise HTTPException(status_code=400, detail="Mise à jour non appliquée (toujours en attente sur le site)")
         return PluginUpdateResponse(success=True, message=result.get('message', 'Plugin mis à jour avec succès'))
+    # Échec : la mise à jour affichée vient peut-être d'une lecture périmée (plugin déjà mis à jour entre-temps,
+    # par exemple automatiquement par WordPress). On relit le site : si elle n'est plus en attente, le plugin
+    # est à jour, et la liste se corrige au prochain chargement.
+    refresh = await asyncio.to_thread(refresh_site_in_results, body.url)
+    if refresh.get('success') and not any(u.split('||', 1)[0] == body.plugin_slug for u in refresh.get('updates_needed', [])):
+        version = next((p.get('version') for p in refresh.get('plugins_installed') or []
+                        if (p.get('path') or '').split('/')[0] == body.plugin_slug), None)
+        print(f"[audit] ✅ update-plugin : {body.plugin_slug} déjà à jour sur {body.url} ({version})")
+        return PluginUpdateResponse(success=True, message=f"Déjà à jour ({version})" if version else "Déjà à jour")
     print(f"[audit] ❌ update-plugin échoué pour {body.url} ({body.plugin_slug}): {result.get('error')}")
     raise HTTPException(status_code=400, detail=result.get('error', 'Erreur inconnue'))
 
@@ -828,6 +852,7 @@ def _site_overview(d: dict, verdicts: dict, scope: str) -> dict:
         "licenses": d.get("licenses") or {},
         "licence_a_verifier": bool(breakdance) and breakdance.get("valid") is not True,
         "themes": d.get("themes") or [],
+        "inactive_plugins": _inactive_plugins(d),
         "refreshed_at": d.get("refreshed_at"),
     }
 
