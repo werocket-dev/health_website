@@ -4,6 +4,7 @@ import axios from "axios";
 import { useEffect, useMemo, useState } from "react";
 import { Card } from "@/components/ui/Card";
 import { errorDetail, useSiteJob, type Scope } from "@/lib/jobs";
+import { DANGER_OUTLINE, GREEN, RED } from "@/lib/ui";
 import { BREAKDANCE_STATUS_LABEL, breakdanceJobColor, type BreakdanceInstall } from "./BreakdanceInstall";
 import { confirmPluginDeletion } from "./ManagePluginTab";
 import { API_URL, mutedText, toggleAllIn, toggleIn, type PluginFrequency } from "@/lib/recap";
@@ -22,13 +23,13 @@ const RISK_LABELS: Record<string, string> = {
 function riskColor(risk: string): { bg: string; color: string } {
   switch (risk) {
     case "CRITIQUE":
-      return { bg: "rgba(220,38,38,0.1)", color: "#dc2626" };
+      return { bg: "rgba(220,38,38,0.1)", color: RED };
     case "ÉLEVÉ":
       return { bg: "rgba(234,88,12,0.1)", color: "#ea580c" };
     case "MOYEN":
       return { bg: "rgba(217,119,6,0.1)", color: "#d97706" };
     case "FAIBLE":
-      return { bg: "rgba(0,226,138,0.12)", color: "#087A61" };
+      return { bg: "rgba(0,226,138,0.12)", color: GREEN };
     default:
       return { bg: "rgba(23,25,28,0.06)", color: "rgba(23,25,28,0.55)" };
   }
@@ -39,6 +40,21 @@ type UpdateState = "loading" | "success" | "error";
 /** Filtres de risque proposés au-dessus de la liste (« tous » : pas de filtre). */
 export const RISK_FILTERS = ["tous", "CRITIQUE", "ÉLEVÉ", "MOYEN", "FAIBLE"] as const;
 export type RiskFilter = (typeof RISK_FILTERS)[number];
+
+/** Ajoute ou retire `value` d'un ensemble (copie : état React). */
+function toggleSet(prev: Set<string>, value: string): Set<string> {
+  const next = new Set(prev);
+  if (next.has(value)) next.delete(value);
+  else next.add(value);
+  return next;
+}
+
+/** Où en est la suppression d'un site : en cours, faite, ou en échec (erreur ou site ignoré par le garde-fou). */
+function deleteOutcome(state: { status: string } | undefined): "running" | "done" | "failed" {
+  if (state?.status === "done") return "done";
+  if (state?.status === "error" || state?.status === "skipped") return "failed";
+  return "running";
+}
 
 /** Ne garde, pour chaque plugin, que les sites qui passent `keep` ; les plugins sans site disparaissent. */
 function keepSites(plugins: PluginFrequency[], keep: (site: PluginFrequency["sites"][number]) => boolean): PluginFrequency[] {
@@ -96,10 +112,9 @@ export function UpdatePluginsTab({
   // Suppression d'un plugin inactif directement depuis sa ligne (même job que l'onglet Supprimer).
   const [deleting, setDeleting] = useState<{ path: string; name: string; url: string; client: string } | null>(null);
   const deleteJob = useSiteJob<{ status: string; message?: string }, "delete">({
-    kinds: ["delete"],
+    kinds: [], // pas de reprise à l'ouverture : l'onglet Supprimer reprend les jobs de suppression
     noun: () => "la suppression",
     onFinished: onChanged,
-    resume: false, // un job de suppression repris l'est par l'onglet Supprimer, pas en double ici
   });
   useEffect(() => {
     onBusyChange(deleteJob.running);
@@ -121,26 +136,20 @@ export function UpdatePluginsTab({
   const [updateState, setUpdateState] = useState<Record<string, UpdateState>>({});
   // Message du serveur par site et plugin : raison d'un échec (licence refusée, agent injoignable…), ou
   // « Déjà à jour (x.y) » quand le plugin l'était déjà.
-  const [updateErrors, setUpdateErrors] = useState<Record<string, string>>({});
+  const [updateMessages, setUpdateMessages] = useState<Record<string, string>>({});
   const [notice, setNotice] = useState<string | null>(null);
 
   // Sans recherche : les 15 plugins les plus fréquents. Avec : tous ceux qui correspondent
   // (par nom de plugin, ou par site — alors seuls les sites correspondants sont listés).
   const view = useMemo(() => {
     const q = query.trim().toLowerCase();
-    // Sans recherche ni filtre : les 15 plus fréquents ; avec un filtre de risque, tous ceux qui restent.
+    // Sans recherche ni filtre : les 15 plus fréquents ; avec un filtre (risque, inactifs), tous ceux qui restent.
     if (!q) return risk === "tous" && !inactiveOnly ? plugins.slice(0, 15) : plugins;
-    return plugins.flatMap((p) => {
-      const nameMatch = p.plugin_name.toLowerCase().includes(q) || p.plugin_slug.toLowerCase().includes(q);
-      const sites = nameMatch
-        ? p.sites
-        : p.sites.filter((s) => s.client.toLowerCase().includes(q) || s.url.toLowerCase().includes(q));
-      if (sites.length === 0) return [];
-      const risk_counts = nameMatch
-        ? p.risk_counts
-        : sites.reduce<Record<string, number>>((acc, s) => ({ ...acc, [s.risk]: (acc[s.risk] ?? 0) + 1 }), {});
-      return [{ ...p, sites, sites_count: sites.length, risk_counts }];
-    });
+    return plugins.flatMap((p) =>
+      p.plugin_name.toLowerCase().includes(q) || p.plugin_slug.toLowerCase().includes(q)
+        ? [p]
+        : keepSites([p], (s) => s.client.toLowerCase().includes(q) || s.url.toLowerCase().includes(q))
+    );
   }, [plugins, query, risk, inactiveOnly]);
 
   /** `shown` : sites affichés pour ce plugin. Un site coché puis masqué (filtre de risque, recherche)
@@ -165,20 +174,23 @@ export function UpdatePluginsTab({
       const key = `${url}::${pluginSlug}`;
       setUpdateState((prev) => ({ ...prev, [key]: "loading" }));
       // Nouvel essai : le message du précédent (erreur ou « Déjà à jour ») ne vaut plus.
-      setUpdateErrors((prev) => {
+      setUpdateMessages((prev) => {
         const next = { ...prev };
         delete next[key];
         return next;
       });
       try {
-        const { data } = await axios.post<{ message?: string }>(`${API_URL}/update-plugin`, { url, plugin_slug: pluginSlug });
+        const { data } = await axios.post<{ message?: string; already_up_to_date?: boolean }>(`${API_URL}/update-plugin`, {
+          url,
+          plugin_slug: pluginSlug,
+        });
         setUpdateState((prev) => ({ ...prev, [key]: "success" }));
         // « Déjà à jour (3.8.0) » : le plugin l'était avant le clic (lecture périmée), on le dit.
-        if (data?.message?.startsWith("Déjà à jour")) setUpdateErrors((prev) => ({ ...prev, [key]: data.message as string }));
+        if (data?.already_up_to_date && data.message) setUpdateMessages((prev) => ({ ...prev, [key]: data.message as string }));
         consecutiveFailures = 0;
       } catch (e) {
         setUpdateState((prev) => ({ ...prev, [key]: "error" }));
-        setUpdateErrors((prev) => ({ ...prev, [key]: errorDetail(e, "Échec de la mise à jour") }));
+        setUpdateMessages((prev) => ({ ...prev, [key]: errorDetail(e, "Échec de la mise à jour") }));
         consecutiveFailures += 1;
       }
     }
@@ -234,11 +246,11 @@ export function UpdatePluginsTab({
       {(deleteJob.error || (deleting && deleteJob.finished)) && (
         <p
           className="mb-4 text-xs"
-          style={{ color: deleteJob.error || deleteState?.status !== "done" ? "#dc2626" : "#087A61" }}
+          style={{ color: deleteJob.error || deleteOutcome(deleteState) !== "done" ? RED : GREEN }}
         >
           {deleteJob.error
             ? deleteJob.error
-            : deleteState?.status === "done"
+            : deleteOutcome(deleteState) === "done"
               ? `✓ ${deleting?.name} supprimé de ${deleting?.client}.`
               : `✗ ${deleting?.name} n'a pas pu être supprimé de ${deleting?.client}${deleteState?.message ? ` : ${deleteState.message}` : "."}`}
         </p>
@@ -249,7 +261,7 @@ export function UpdatePluginsTab({
             Installation de Breakdance{bdRunning ? " en cours…" : " terminée"}
           </p>
           {bd.job.error && (
-            <p className="text-xs" style={{ color: "#dc2626" }}>
+            <p className="text-xs" style={{ color: RED }}>
               {bd.job.error}
             </p>
           )}
@@ -302,12 +314,7 @@ export function UpdatePluginsTab({
               <button
                 onClick={() =>
                   inactiveOnly
-                    ? setCollapsed((prev) => {
-                        const next = new Set(prev);
-                        if (next.has(p.plugin_slug)) next.delete(p.plugin_slug);
-                        else next.add(p.plugin_slug);
-                        return next;
-                      })
+                    ? setCollapsed((prev) => toggleSet(prev, p.plugin_slug))
                     : setExpanded(isExpanded ? null : p.plugin_slug)
                 }
                 className="w-full flex items-center justify-between text-sm py-1.5 px-3 cursor-pointer"
@@ -360,7 +367,7 @@ export function UpdatePluginsTab({
                   </div>
                   {p.sites.map((site) => {
                     const status = updateState[`${site.url}::${p.plugin_slug}`];
-                    const errorMessage = updateErrors[`${site.url}::${p.plugin_slug}`];
+                    const message = updateMessages[`${site.url}::${p.plugin_slug}`];
                     const bdJob = bd.sites[site.url];
                     const { color } = riskColor(site.risk);
                     return (
@@ -395,12 +402,13 @@ export function UpdatePluginsTab({
                             </span>
                             {site.plugin_path &&
                               (deleting?.url === site.url && deleting.path === site.plugin_path && deleteState ? (
-                                <span className="whitespace-nowrap" style={{ color: deleteState.status === "error" ? "#dc2626" : "rgba(23,25,28,0.5)" }}>
-                                  {deleteState.status === "done"
-                                    ? "✓ Supprimé"
-                                    : deleteState.status === "error" || deleteState.status === "skipped"
-                                      ? `✗ ${deleteState.message ?? "Échec de la suppression"}`
-                                      : "Suppression…"}
+                                <span
+                                  className="whitespace-nowrap"
+                                  style={{ color: deleteOutcome(deleteState) === "failed" ? RED : "rgba(23,25,28,0.5)" }}
+                                >
+                                  {{ done: "✓ Supprimé", failed: `✗ ${deleteState.message ?? "Échec de la suppression"}`, running: "Suppression…" }[
+                                    deleteOutcome(deleteState)
+                                  ]}
                                 </span>
                               ) : (
                                 <button
@@ -410,7 +418,7 @@ export function UpdatePluginsTab({
                                   }}
                                   disabled={deleteJob.running}
                                   className="whitespace-nowrap px-2 py-0.5 rounded border text-[11px] font-semibold cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-                                  style={{ color: "#dc2626", borderColor: "rgba(220,38,38,0.3)", background: "#FFFFFF" }}
+                                  style={DANGER_OUTLINE}
                                   title="Un plugin inactif ne sert à rien sur le site : le supprimer retire aussi la faille"
                                 >
                                   Supprimer
@@ -422,16 +430,16 @@ export function UpdatePluginsTab({
                         {status && (
                           <span
                             className="max-w-[45%] truncate"
-                            title={errorMessage}
+                            title={message}
                             style={{
-                              color: status === "success" ? "#087A61" : status === "error" ? "#dc2626" : "rgba(23,25,28,0.5)",
+                              color: status === "success" ? GREEN : status === "error" ? RED : "rgba(23,25,28,0.5)",
                             }}
                           >
                             {status === "loading"
                               ? "..."
                               : status === "success"
-                                ? `✓ ${errorMessage ?? "OK"}`
-                                : `✗ Erreur${errorMessage ? ` — ${errorMessage}` : ""}`}
+                                ? `✓ ${message ?? "OK"}`
+                                : `✗ Erreur${message ? ` — ${message}` : ""}`}
                           </span>
                         )}
                         {p.plugin_slug === "breakdance" && bdJob && (

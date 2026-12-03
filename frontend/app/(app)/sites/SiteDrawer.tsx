@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useEffect, useState, type ReactNode } from "react";
 import { API_URL, errorDetail, type Scope } from "@/lib/jobs";
 import { formatDateTime } from "@/lib/format";
-import { BORDER, GREEN, INK, MUTED, ORANGE, RED, iaClasseColor } from "@/lib/ui";
+import { BORDER, DANGER_OUTLINE, GREEN, INK, MUTED, ORANGE, RED, iaClasseColor } from "@/lib/ui";
 import { isWordPressOutdated } from "@/lib/wordpress";
 import {
   CAPTURES,
@@ -49,7 +49,7 @@ function ActionButton({ state, label, onClick, danger }: { state?: ActionState; 
         state?.status === "success"
           ? { color: GREEN, borderColor: "rgba(8,122,97,0.3)", background: "rgba(8,122,97,0.06)" }
           : state?.status === "error" || danger
-            ? { color: RED, borderColor: "rgba(220,38,38,0.3)", background: "#FFFFFF" }
+            ? DANGER_OUTLINE
             : { color: INK, borderColor: "rgba(23,25,28,0.15)", background: "#FFFFFF" }
       }
     >
@@ -377,7 +377,7 @@ export function SiteDrawer({
                     <Link
                       href={`/plugins?onglet=supprimer&plugin=${encodeURIComponent(p.path)}&site=${encodeURIComponent(site.url)}`}
                       className="shrink-0 px-2.5 py-1 rounded-md text-xs font-semibold border"
-                      style={{ color: RED, borderColor: "rgba(220,38,38,0.3)", background: "#FFFFFF" }}
+                      style={DANGER_OUTLINE}
                     >
                       Supprimer
                     </Link>

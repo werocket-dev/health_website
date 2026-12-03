@@ -92,10 +92,6 @@ const isCritical = (plugin: InstalledPlugin) => CRITICAL_PLUGINS.includes(plugin
 
 
 /**
- * Installer, activer / désactiver ou supprimer un plugin. Le mode est choisi par les onglets de la
- * page (le parent remonte le composant à chaque changement : la sélection repart de zéro).
- */
-/**
  * Double confirmation d'une suppression de plugin (partagée avec l'onglet Mises à jour) : une fenêtre de
  * confirmation, puis le mot « supprimer » à retaper, pour qu'un clic réflexe ne suffise pas.
  * `sites` : « 3 sites », ou le nom du site.
@@ -111,6 +107,10 @@ export function confirmPluginDeletion(pluginName: string, sites: string): boolea
   return typed?.trim().toLowerCase() === "supprimer";
 }
 
+/**
+ * Installer, activer / désactiver ou supprimer un plugin. Le mode est choisi par les onglets de la
+ * page (le parent remonte le composant à chaque changement : la sélection repart de zéro).
+ */
 export function ManagePluginTab({
   scope,
   reloadKey,

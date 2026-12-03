@@ -662,7 +662,7 @@ class ApiTests(TempFiles):
                             "plugins_installed": [{"path": "werocket-agent/werocket-agent.php", "version": "3.8.0"}]}
         with mock.patch.object(self.main, "update_plugin_via_agent", failing), mock.patch.object(self.main, "refresh_site_in_results", relu):
             r = self.post("/api/update-plugin", body)
-        self.assertEqual((r.status_code, r.json()["message"]), (200, "Déjà à jour (3.8.0)"))
+        self.assertEqual((r.status_code, r.json()["message"], r.json()["already_up_to_date"]), (200, "Déjà à jour (3.8.0)", True))
         # Toujours en attente après relecture : l'erreur de l'agent est renvoyée telle quelle.
         encore = lambda url: {"success": True, "updates_needed": ["werocket-agent||🟡 WeRocket Agent (3.6.0 → 3.8.0)"]}
         with mock.patch.object(self.main, "update_plugin_via_agent", failing), mock.patch.object(self.main, "refresh_site_in_results", encore):

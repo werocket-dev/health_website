@@ -8,6 +8,9 @@ export const RED = "#DC2626";
 export const ORANGE = "#B45309";
 export const GREEN = "#087A61";
 
+/** Bouton secondaire « danger » (suppression) : texte rouge, bordure rouge pâle, fond blanc. */
+export const DANGER_OUTLINE = { color: RED, borderColor: "rgba(220,38,38,0.3)", background: "#FFFFFF" };
+
 /** Couleur d'une classe IA calculée par le backend (pire score : à corriger, à vérifier, OK). */
 export const IA_CLASSE_COLOR: Record<string, string> = { a_corriger: RED, a_verifier: ORANGE, ok: GREEN };
 export const iaClasseColor = (classe: string | null | undefined) => (classe && IA_CLASSE_COLOR[classe]) || GREY;

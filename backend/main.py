@@ -173,6 +173,8 @@ class PluginUpdateRequest(BaseModel):
 class PluginUpdateResponse(BaseModel):
     success: bool
     message: str
+    # Le plugin l'était avant la demande (lecture périmée) : rien n'a été fait, et ce n'est pas une erreur.
+    already_up_to_date: bool = False
 
 class ThemeDeleteRequest(BaseModel):
     url: str
@@ -239,10 +241,20 @@ def _installed_by_slug(plugins_installed: list | None) -> dict:
                 index.setdefault(key, p)
     return index
 
+def _is_manageable_plugin_path(path: str) -> bool:
+    """Plugin qu'on peut activer, désactiver ou supprimer depuis l'interface : chemin dossier/fichier.php
+    accepté par l'agent (pas un plugin d'un seul fichier ni un dossier à points), et jamais l'agent WeRocket."""
+    return bool(_PLUGIN_PATH_RE.match(path or "")) and path.split("/")[0] != AGENT_PLUGIN_FOLDER
+
 def _deletable_path(plugin: dict) -> Optional[str]:
-    """Chemin dossier/fichier.php du plugin, seulement s'il est supprimable (même règle que /plugins/delete)."""
+    """Chemin dossier/fichier.php du plugin, s'il est gérable depuis l'interface (sinon None)."""
     path = plugin.get("path") or ""
-    return path if _PLUGIN_PATH_RE.match(path) and path.split("/")[0] != AGENT_PLUGIN_FOLDER else None
+    return path if _is_manageable_plugin_path(path) else None
+
+def _still_pending(updates_needed: list | None, slug: str) -> bool:
+    """La mise à jour du plugin `slug` est-elle encore en attente après relecture du site ? Une mise à jour
+    sans slug connu est rangée sous le nom du plugin (voir _parse_plugin_updates) : on compare aux deux."""
+    return any(slug in (u["slug"], u["name"]) for u in _parse_plugin_updates(", ".join(updates_needed or [])))
 
 def _site_plugin_updates(d: dict) -> list[dict]:
     """Mises à jour en attente du site, avec l'état du plugin installé correspondant (lu par l'agent) :
@@ -252,7 +264,7 @@ def _site_plugin_updates(d: dict) -> list[dict]:
     updates = []
     for u in _parse_plugin_updates(d.get("mises_a_jour") or ""):
         plugin = installed.get(u["slug"]) or {}
-        updates.append({**u, "is_active": plugin.get("is_active"), "plugin_path": _deletable_path(plugin) if plugin else None})
+        updates.append({**u, "is_active": plugin.get("is_active"), "plugin_path": _deletable_path(plugin)})
     return updates
 
 def _inactive_plugins(d: dict) -> list[dict]:
@@ -283,9 +295,8 @@ def _compute_installed_plugins(data: list[dict]) -> list[dict]:
     for d in data:
         for p in d.get("plugins_installed") or []:
             path = p.get("path") or ""
-            # Seuls les chemins que l'agent accepte (dossier/fichier.php) : un plugin
-            # d'un seul fichier (hello.php) ou au nom à points échouerait en 400 pour tout le job.
-            if not _PLUGIN_PATH_RE.match(path) or path.split("/")[0] == AGENT_PLUGIN_FOLDER:
+            # Un plugin d'un seul fichier (hello.php) ou au nom à points échouerait en 400 pour tout le job.
+            if not _is_manageable_plugin_path(path):
                 continue
             agg = installed_agg.setdefault(path, {"plugin_name": p.get("name") or path, "sites": {}})
             agg["sites"][d.get("url")] = {
@@ -558,7 +569,7 @@ async def update_plugin(request: Request, body: PluginUpdateRequest):
         # L'agent répond « Déjà à jour » (succès) quand WordPress ne peut pas télécharger
         # la mise à jour (ex. licence Breakdance refusée) : la vérité, c'est que le plugin
         # n'a plus de mise à jour en attente une fois le site relu.
-        elif any(u.split('||', 1)[0] == body.plugin_slug for u in refresh.get('updates_needed', [])):
+        elif _still_pending(refresh.get('updates_needed'), body.plugin_slug):
             print(f"[audit] ❌ update-plugin sans effet pour {body.url} ({body.plugin_slug}): mise à jour toujours en attente")
             raise HTTPException(status_code=400, detail="Mise à jour non appliquée (toujours en attente sur le site)")
         return PluginUpdateResponse(success=True, message=result.get('message', 'Plugin mis à jour avec succès'))
@@ -570,11 +581,11 @@ async def update_plugin(request: Request, body: PluginUpdateRequest):
     if job_guard.classify_error(error) == "other":
         refresh = await asyncio.to_thread(refresh_site_in_results, body.url)
         plugin = _installed_by_slug(refresh.get('plugins_installed')).get(body.plugin_slug) if refresh.get('success') else None
-        pending = _parse_plugin_updates(", ".join(refresh.get('updates_needed') or []))
-        if plugin and not any(body.plugin_slug in (u["slug"], u["name"]) for u in pending):
+        if plugin and not _still_pending(refresh.get('updates_needed'), body.plugin_slug):
             version = plugin.get('version')
             print(f"[audit] ✅ update-plugin : {body.plugin_slug} déjà à jour sur {body.url} ({version})")
-            return PluginUpdateResponse(success=True, message=f"Déjà à jour ({version})" if version else "Déjà à jour")
+            return PluginUpdateResponse(success=True, already_up_to_date=True,
+                                        message=f"Déjà à jour ({version})" if version else "Déjà à jour")
     print(f"[audit] ❌ update-plugin échoué pour {body.url} ({body.plugin_slug}): {error}")
     raise HTTPException(status_code=400, detail=error)
 
@@ -1206,10 +1217,11 @@ async def _start_plugin_action(request: Request, kind: str, body: PluginActionRe
     """Valide la demande puis lance l'action sur les sites choisis, en arrière-plan.
     Suivi par GET /api/plugins/jobs/{job_id}, comme l'installation."""
     _results_files(body.scope)  # valide le scope
-    if not _PLUGIN_PATH_RE.match(body.plugin_path):
+    if not _is_manageable_plugin_path(body.plugin_path):
+        # Deux messages selon la raison du refus (même règle que _is_manageable_plugin_path).
+        if body.plugin_path.split("/")[0] == AGENT_PLUGIN_FOLDER:
+            raise HTTPException(status_code=400, detail="L'agent WeRocket ne peut pas être modifié depuis l'interface")
         raise HTTPException(status_code=400, detail="Chemin de plugin invalide (attendu : dossier/fichier.php)")
-    if body.plugin_path.split("/")[0] == AGENT_PLUGIN_FOLDER:
-        raise HTTPException(status_code=400, detail="L'agent WeRocket ne peut pas être modifié depuis l'interface")
 
     urls = list(dict.fromkeys(body.urls))
     if not urls:
