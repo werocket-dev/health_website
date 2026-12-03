@@ -233,9 +233,9 @@ function buildToDos(data: RecapData, latestWp: string | null): ToDo[] {
       level: "urgent",
       title: `Alerte sécurité : ${plural(exposed.length, "plugin inactif", "plugins inactifs")} avec une faille critique`,
       detail: `${someNames(exposed.map((e) => e.plugin))} sur ${plural(new Set(exposed.map((e) => e.url)).size, "site")}`,
-      where: "Plugins › Mises à jour, critiques",
-      action: "Supprimer",
-      href: "/plugins?risque=critique",
+      where: "Plugins › Mises à jour, critiques inactifs",
+      action: "Voir",
+      href: "/plugins?risque=critique&inactifs=1",
     });
   }
 

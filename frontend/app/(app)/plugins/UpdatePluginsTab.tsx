@@ -40,12 +40,13 @@ type UpdateState = "loading" | "success" | "error";
 export const RISK_FILTERS = ["tous", "CRITIQUE", "ÉLEVÉ", "MOYEN", "FAIBLE"] as const;
 export type RiskFilter = (typeof RISK_FILTERS)[number];
 
-/** Ne garde, pour chaque plugin, que les sites au risque demandé ; les plugins sans site disparaissent. */
-function byRisk(plugins: PluginFrequency[], risk: RiskFilter): PluginFrequency[] {
-  if (risk === "tous") return plugins;
+/** Ne garde, pour chaque plugin, que les sites qui passent `keep` ; les plugins sans site disparaissent. */
+function keepSites(plugins: PluginFrequency[], keep: (site: PluginFrequency["sites"][number]) => boolean): PluginFrequency[] {
   return plugins.flatMap((p) => {
-    const sites = p.sites.filter((s) => s.risk === risk);
-    return sites.length ? [{ ...p, sites, sites_count: sites.length, risk_counts: { [risk]: sites.length } }] : [];
+    const sites = p.sites.filter(keep);
+    if (sites.length === 0) return [];
+    const risk_counts = sites.reduce<Record<string, number>>((acc, s) => ({ ...acc, [s.risk]: (acc[s.risk] ?? 0) + 1 }), {});
+    return [{ ...p, sites, sites_count: sites.length, risk_counts }];
   });
 }
 
@@ -55,13 +56,24 @@ export function UpdatePluginsTab({
   bd,
   risk,
   onRiskChange,
+  inactiveOnly,
+  onInactiveOnlyChange,
 }: {
   plugins: PluginFrequency[];
   bd: BreakdanceInstall;
   risk: RiskFilter;
   onRiskChange: (risk: RiskFilter) => void;
+  /** Seulement les sites où le plugin est inactif (lien « Alerte sécurité » du tableau de bord). */
+  inactiveOnly: boolean;
+  onInactiveOnlyChange: (inactiveOnly: boolean) => void;
 }) {
-  const plugins = useMemo(() => byRisk(allPlugins, risk), [allPlugins, risk]);
+  const byRisk = useMemo(() => (risk === "tous" ? allPlugins : keepSites(allPlugins, (s) => s.risk === risk)), [allPlugins, risk]);
+  const plugins = useMemo(() => (inactiveOnly ? keepSites(byRisk, (s) => s.is_active === false) : byRisk), [byRisk, inactiveOnly]);
+  // Mises à jour sur un plugin inactif, au niveau de risque choisi (pastille « Inactifs »).
+  const inactiveCount = useMemo(
+    () => byRisk.reduce((n, p) => n + p.sites.filter((s) => s.is_active === false).length, 0),
+    [byRisk]
+  );
   // Nombre de mises à jour (plugin × site) par niveau de risque, pour les pastilles.
   const riskCounts = useMemo(() => {
     const counts: Record<string, number> = { tous: 0 };
@@ -88,7 +100,7 @@ export function UpdatePluginsTab({
   const view = useMemo(() => {
     const q = query.trim().toLowerCase();
     // Sans recherche ni filtre : les 15 plus fréquents ; avec un filtre de risque, tous ceux qui restent.
-    if (!q) return risk === "tous" ? plugins.slice(0, 15) : plugins;
+    if (!q) return risk === "tous" && !inactiveOnly ? plugins.slice(0, 15) : plugins;
     return plugins.flatMap((p) => {
       const nameMatch = p.plugin_name.toLowerCase().includes(q) || p.plugin_slug.toLowerCase().includes(q);
       const sites = nameMatch
@@ -100,7 +112,7 @@ export function UpdatePluginsTab({
         : sites.reduce<Record<string, number>>((acc, s) => ({ ...acc, [s.risk]: (acc[s.risk] ?? 0) + 1 }), {});
       return [{ ...p, sites, sites_count: sites.length, risk_counts }];
     });
-  }, [plugins, query, risk]);
+  }, [plugins, query, risk, inactiveOnly]);
 
   /** `shown` : sites affichés pour ce plugin. Un site coché puis masqué (filtre de risque, recherche)
    *  n'est jamais mis à jour sans qu'on le voie. */
@@ -166,6 +178,22 @@ export function UpdatePluginsTab({
             </button>
           );
         })}
+        <span className="w-px self-stretch mx-1" style={{ background: "rgba(23,25,28,0.12)" }} />
+        <button
+          onClick={() => onInactiveOnlyChange(!inactiveOnly)}
+          title="Plugins installés mais désactivés : souvent inutiles, mieux vaut les supprimer que les mettre à jour"
+          className="flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium cursor-pointer border transition-colors"
+          style={
+            inactiveOnly
+              ? { background: "var(--color-ink)", color: "#FFFFFF", borderColor: "transparent" }
+              : { background: "#FFFFFF", color: inactiveCount ? "var(--color-ink)" : "#9AA0A6", borderColor: "rgba(23,25,28,0.1)" }
+          }
+        >
+          {inactiveOnly ? "✓ " : ""}Inactifs
+          <span className="tabular-nums" style={{ opacity: 0.6 }}>
+            {inactiveCount}
+          </span>
+        </button>
       </div>
       {(bdRunning || bd.job.error || bdEntries.length > 0) && (
         <div className="mb-4 rounded-lg p-3 space-y-1" style={{ background: "rgba(23,25,28,0.03)" }}>
@@ -207,14 +235,15 @@ export function UpdatePluginsTab({
         <p className="text-sm" style={mutedText}>
           {query.trim()
             ? "Aucun plugin ni site ne correspond à cette recherche."
-            : risk !== "tous"
-              ? "Aucune mise à jour à ce niveau de risque."
+            : risk !== "tous" || inactiveOnly
+              ? "Aucune mise à jour pour ces filtres."
               : "Aucun plugin à mettre à jour."}
         </p>
       )}
       <div className="space-y-1.5">
         {view.map((p) => {
-          const isExpanded = expanded === p.plugin_slug;
+          // Filtre « Inactifs » : peu de lignes, toutes dépliées pour voir directement les sites concernés.
+          const isExpanded = inactiveOnly || expanded === p.plugin_slug;
           const sel = selected[p.plugin_slug] ?? new Set<string>();
           const urls = p.sites.map((s) => s.url);
           const allSelected = urls.length > 0 && urls.every((u) => sel.has(u));

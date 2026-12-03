@@ -118,7 +118,14 @@ export function PluginsView({ scope }: { scope: Scope }) {
         {data && (
           <>
             <div hidden={tab !== "mises-a-jour"}>
-              <UpdatePluginsTab plugins={data.plugin_frequency} bd={bd} risk={risk} onRiskChange={(r) => setParams({ risque: r === "tous" ? null : RISK_PARAM[r] })} />
+              <UpdatePluginsTab
+                plugins={data.plugin_frequency}
+                bd={bd}
+                risk={risk}
+                onRiskChange={(r) => setParams({ risque: r === "tous" ? null : RISK_PARAM[r] })}
+                inactiveOnly={params.get("inactifs") === "1"}
+                onInactiveOnlyChange={(v) => setParams({ inactifs: v ? "1" : null })}
+              />
             </div>
             <div hidden={tab !== "licences"}>
               <BreakdanceTab sites={data.breakdance_licenses_a_verifier} bd={bd} />
