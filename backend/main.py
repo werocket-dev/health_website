@@ -37,7 +37,7 @@ from audit_engine import (
 )
 from services.config import RESULTS_FILE, LAST_AUDIT_FILE, scope_files
 from services.pocketbase_client import is_php_obsolete
-from services import breakdance_zip, captures, ia_verdicts, job_guard, operations_log, plugin_zip, url_guard
+from services import audit_report, breakdance_zip, captures, ia_verdicts, job_guard, mailer, operations_log, plugin_zip, url_guard
 
 # Chargement des variables d'environnement
 load_dotenv()
@@ -107,6 +107,29 @@ _audit_progress: dict = {"status": "idle", "percent": 0, "label": ""}
 def _on_progress(data: dict):
     _audit_progress.update(data)
 
+def _send_audit_mail(started_at: str, error: Optional[str] = None) -> None:
+    """Mail de fin d'audit complet (contenu du bloc « À traiter »), ou d'audit interrompu.
+    Ne lève jamais : un envoi raté ne doit pas faire passer l'audit pour un échec. Un refus
+    de Brevo (clé expirée, IP non autorisée...) part dans Sentry, sinon on ne recevrait plus
+    rien sans s'en rendre compte."""
+    if not mailer.is_configured():
+        print("[mail] envoi ignoré : BREVO_API_KEY, MAIL_FROM ou MAIL_TO manquant")
+        return
+    # Par défaut l'URL du frontend déjà configurée pour le CORS (localhost est ignoré par le mail).
+    dashboard_url = os.getenv("DASHBOARD_URL") or os.getenv("FRONTEND_URL")
+    try:
+        if error:
+            subject, html, text = audit_report.render_failure(error, started_at, dashboard_url)
+        else:
+            recap = _compute_recap_from_results(_read_entries(RESULTS_FILE))
+            subject, html, text = audit_report.render_success(
+                recap, audit_report.fetch_latest_wordpress(), started_at,
+                _read_last_audit_finished_at(LAST_AUDIT_FILE) or operations_log.now_utc(), dashboard_url)
+        mailer.send(subject, html, text)
+    except Exception as e:
+        print(f"[mail] ❌ mail de fin d'audit non envoyé : {e}")
+        sentry_sdk.capture_exception(e)
+
 async def _run_audit_locked(sites_list, progress_callback, limit, random_sample, scope):
     """
     Empêche deux audits de tourner en même temps (ex. deux onglets ouverts,
@@ -118,9 +141,14 @@ async def _run_audit_locked(sites_list, progress_callback, limit, random_sample,
     # Audit complet, nouveaux sites, échantillon tiré au hasard ou choisi (onglet Test).
     detail = (f"{len(sites_list)} site(s)" if sites_list is not None
               else f"{limit} site(s) au hasard" if limit else "tout le parc")
+    # Mail seulement pour l'audit complet du parc (nuit du dimanche au lundi, ou lancé à la main) :
+    # pas pour l'onglet Test, un échantillon ou l'ajout d'un nouveau site.
+    full_audit = scope == "parc" and sites_list is None and not limit
     try:
         await run_audit(sites_list, progress_callback, limit, random_sample, scope)
         operations_log.record("audit", started_at=started_at, scope=scope, detail=detail)
+        if full_audit:
+            await asyncio.to_thread(_send_audit_mail, started_at)
     except Exception as e:
         # Sans ça le statut restait « running » à jamais : le front sondait /api/progress
         # sans fin et la barre ne bougeait plus.
@@ -129,6 +157,8 @@ async def _run_audit_locked(sites_list, progress_callback, limit, random_sample,
         reason = (str(e).splitlines() or [type(e).__name__])[0][:200]
         _audit_progress.update({"status": "error", "percent": 0, "label": f"Audit interrompu : {reason}"})
         operations_log.record("audit", started_at=started_at, status="error", scope=scope, detail=reason)
+        if full_audit:
+            await asyncio.to_thread(_send_audit_mail, started_at, reason)
     finally:
         _audit_progress["_locked"] = False
 
