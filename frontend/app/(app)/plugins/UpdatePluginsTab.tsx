@@ -139,18 +139,17 @@ export function UpdatePluginsTab({
   const [updateMessages, setUpdateMessages] = useState<Record<string, string>>({});
   const [notice, setNotice] = useState<string | null>(null);
 
-  // Sans recherche : les 15 plugins les plus fréquents. Avec : tous ceux qui correspondent
+  // Sans recherche : tous les plugins, du plus fréquent au moins fréquent. Avec : ceux qui correspondent
   // (par nom de plugin, ou par site — alors seuls les sites correspondants sont listés).
   const view = useMemo(() => {
     const q = query.trim().toLowerCase();
-    // Sans recherche ni filtre : les 15 plus fréquents ; avec un filtre (risque, inactifs), tous ceux qui restent.
-    if (!q) return risk === "tous" && !inactiveOnly ? plugins.slice(0, 15) : plugins;
+    if (!q) return plugins;
     return plugins.flatMap((p) =>
       p.plugin_name.toLowerCase().includes(q) || p.plugin_slug.toLowerCase().includes(q)
         ? [p]
         : keepSites([p], (s) => s.client.toLowerCase().includes(q) || s.url.toLowerCase().includes(q))
     );
-  }, [plugins, query, risk, inactiveOnly]);
+  }, [plugins, query]);
 
   /** `shown` : sites affichés pour ce plugin. Un site coché puis masqué (filtre de risque, recherche)
    *  n'est jamais mis à jour sans qu'on le voie. */
