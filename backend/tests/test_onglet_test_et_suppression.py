@@ -13,19 +13,22 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.environ.setdefault("BACKEND_API_KEY", "test-key")
 
-from services import agent_client, captures, config, ia_verdicts, job_guard, json_store, operations_log, url_guard
+from services import agent_client, captures, config, ia_verdicts, job_guard, json_store, operations_log, update_history, url_guard
 
 _ops_tmp = tempfile.TemporaryDirectory()
 _ops_patch = mock.patch.object(operations_log, "OPERATIONS_FILE", os.path.join(_ops_tmp.name, "operations.json"))
+_history_patch = mock.patch.object(update_history, "HISTORY_FILE", os.path.join(_ops_tmp.name, "plugin_updates_history.json"))
 
 
 def setUpModule():
     # Les jobs lancés par les tests écrivent leur bilan : jamais dans le vrai journal (data/).
     _ops_patch.start()
+    _history_patch.start()
 
 
 def tearDownModule():
     _ops_patch.stop()
+    _history_patch.stop()
     _ops_tmp.cleanup()
 
 
@@ -680,6 +683,109 @@ class ApiTests(TempFiles):
              mock.patch.object(self.main, "refresh_site_in_results", lambda url: relectures.append(url) or relu(url)):
             self.assertEqual(self.post("/api/update-plugin", body).status_code, 400)
         self.assertEqual(relectures, [])
+
+    # --- mise à jour : réactivation du plugin resté désactivé et historique -----------------
+    def update_with(self, agent_reply, plugin_after, activate_reply=None, pending=False, others_after=()):
+        """Lance /api/update-plugin sur akismet (actif en v5 sur a.fr d'après la dernière lecture)."""
+        self.patch(update_history, "HISTORY_FILE", os.path.join(self.tmp.name, "history.json"))
+        activations = []
+        relu = lambda url: {"success": True,
+                            "updates_needed": ["akismet||🟡 Akismet (5 → 6) - MOYEN: x"] if pending else [],
+                            "plugins_installed": ([plugin_after] if plugin_after else []) + list(others_after)}
+
+        def activate(url, path):
+            activations.append((url, path))
+            return activate_reply or {"success": True, "message": "Plugin activé"}
+
+        with mock.patch.object(self.main, "update_plugin_via_agent", lambda url, slug: agent_reply), \
+             mock.patch.object(self.main, "refresh_site_in_results", relu), \
+             mock.patch.object(self.main, "activate_plugin_via_agent", activate):
+            r = self.post("/api/update-plugin", {"url": "https://a.fr", "plugin_slug": "akismet"})
+        return r, activations, update_history.read()
+
+    def akismet(self, version="6", is_active=True):
+        return {"name": "Akismet", "slug": "akismet", "path": "akismet/akismet.php", "version": version, "is_active": is_active}
+
+    def test_mise_a_jour_normale_sans_reactivation(self):
+        r, activations, history = self.update_with({"success": True, "message": "Mise à jour réussie"}, self.akismet())
+        self.assertEqual((r.status_code, r.json()["message"]), (200, "Mise à jour réussie"))
+        self.assertEqual(activations, [])
+        self.assertEqual(len(history), 1)
+        h = history[0]
+        self.assertEqual((h["url"], h["plugin_slug"], h["status"], h["old_version"], h["new_version"], h["was_active"],
+                          h["is_active"], h["reactivated"]), ("https://a.fr", "akismet", "updated", "5", "6", True, True, []))
+
+    def test_plugin_reste_desactive_apres_mise_a_jour_est_reactive(self):
+        r, activations, history = self.update_with({"success": True, "message": "Mise à jour réussie"},
+                                                   self.akismet(is_active=False))
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertIn("réactivé", r.json()["message"])
+        self.assertEqual(activations, [("https://a.fr", "akismet/akismet.php")])
+        self.assertEqual((history[0]["reactivated"], history[0]["is_active"]), (["Akismet"], True))
+        # L'état réactivé est enregistré dans les résultats (pas de deuxième relecture du site).
+        akismet = next(p for p in self.read(self.parc)[0]["plugins_installed"] if p["path"] == "akismet/akismet.php")
+        self.assertTrue(akismet["is_active"])
+
+    def test_echec_de_mise_a_jour_plugin_reste_desactive_est_reactive(self):
+        r, activations, history = self.update_with({"success": False, "error": "Le dossier n'a pas pu être copié. (HTTP 500)"},
+                                                   self.akismet(version="5", is_active=False), pending=True)
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("pas pu être copié", r.json()["detail"])
+        self.assertIn("réactivé", r.json()["detail"])
+        self.assertEqual(len(activations), 1)
+        self.assertEqual((history[0]["status"], history[0]["reactivated"]), ("error", ["Akismet"]))
+
+    def test_reactivation_echouee_est_une_erreur_meme_si_la_mise_a_jour_a_reussi(self):
+        r, _, history = self.update_with({"success": True, "message": "Mise à jour réussie"}, self.akismet(is_active=False),
+                                         activate_reply={"success": False, "error": "Erreur fatale PHP (HTTP 500)"})
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("DÉSACTIVÉ", r.json()["detail"])
+        self.assertIn("Erreur fatale PHP", r.json()["detail"])
+        self.assertEqual((history[0]["status"], history[0]["reactivated"], history[0]["is_active"], history[0]["still_inactive"]),
+                         ("error", [], False, ["Akismet"]))
+
+    def test_extensions_eteintes_pendant_la_mise_a_jour_sont_rallumees_apres_le_plugin(self):
+        entries = self.read(self.parc)
+        entries[0]["plugins_installed"] += [
+            {"name": "WC Stripe", "path": "wc-stripe/wc-stripe.php", "version": "1", "is_active": True},
+            {"name": "WC Vieux", "path": "wc-vieux/wc-vieux.php", "version": "1", "is_active": False},
+        ]
+        self.write(self.parc, entries)
+        others = [{"name": "WC Stripe", "path": "wc-stripe/wc-stripe.php", "version": "1", "is_active": False},
+                  {"name": "WC Vieux", "path": "wc-vieux/wc-vieux.php", "version": "1", "is_active": False},
+                  {"name": "Hello Dolly", "path": "hello.php", "version": "1", "is_active": False}]
+        r, activations, history = self.update_with({"success": True, "message": "Mise à jour réussie"},
+                                                   self.akismet(is_active=False), others_after=others)
+        self.assertEqual(r.status_code, 200, r.text)
+        # Le plugin mis à jour d'abord, puis l'extension ; jamais un plugin qui était déjà inactif.
+        self.assertEqual([p for _, p in activations], ["akismet/akismet.php", "wc-stripe/wc-stripe.php"])
+        self.assertIn("Akismet, WC Stripe", r.json()["message"])
+        self.assertEqual(history[0]["reactivated"], ["Akismet", "WC Stripe"])
+
+    def test_plugin_inactif_avant_n_est_jamais_active(self):
+        entries = self.read(self.parc)
+        entries[0]["plugins_installed"][0]["is_active"] = False
+        self.write(self.parc, entries)
+        r, activations, history = self.update_with({"success": True, "message": "Mise à jour réussie"},
+                                                   self.akismet(is_active=False))
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(activations, [])
+        self.assertEqual((history[0]["was_active"], history[0]["is_active"]), (False, False))
+
+    def test_historique_filtre_par_jour_et_plugin(self):
+        path = os.path.join(self.tmp.name, "h.json")
+        self.write(path, [
+            {"at": "2026-12-05 09:00:00", "url": "https://a.fr", "plugin_slug": "woocommerce"},
+            {"at": "2026-12-04 15:00:00", "url": "https://b.fr", "plugin_slug": "woocommerce"},
+            {"at": "2026-12-04 10:00:00", "url": "https://a.fr", "plugin_slug": "akismet"},
+            {"at": "2026-12-03 10:00:00", "url": "https://a.fr", "plugin_slug": "woocommerce"},
+        ])
+        self.patch(update_history, "HISTORY_FILE", path)
+        r = self.get("/api/plugins/update-history", since="2026-12-04", until="2026-12-04")
+        self.assertEqual([e["at"] for e in r.json()["updates"]], ["2026-12-04 15:00:00", "2026-12-04 10:00:00"])
+        r = self.get("/api/plugins/update-history", plugin="woocommerce", limit=2)
+        self.assertEqual([e["at"][:10] for e in r.json()["updates"]], ["2026-12-05", "2026-12-04"])
+        self.assertEqual(self.get("/api/plugins/update-history", since="04/12").status_code, 400)
 
     def test_suppression_validations(self):
         ok = {"plugin_path": "akismet/akismet.php", "urls": ["https://a.fr"]}

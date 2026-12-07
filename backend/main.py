@@ -37,7 +37,7 @@ from audit_engine import (
 )
 from services.config import RESULTS_FILE, LAST_AUDIT_FILE, scope_files
 from services.pocketbase_client import is_php_obsolete
-from services import audit_report, breakdance_zip, captures, ia_verdicts, job_guard, mailer, operations_log, plugin_zip, url_guard
+from services import audit_report, breakdance_zip, captures, ia_verdicts, job_guard, mailer, operations_log, plugin_zip, update_history, url_guard
 
 # Chargement des variables d'environnement
 load_dotenv()
@@ -583,41 +583,133 @@ async def sync_notion(background_tasks: BackgroundTasks):
         "audit_started": audit_started,
     }
 
+def _site_plugins_before(url: str) -> list[dict]:
+    """Plugins du site d'après sa dernière lecture (parc, sinon onglet Test) : versions et état actif
+    avant la mise à jour. [] si le site n'y figure pas."""
+    for scope in ("parc", "test"):
+        for d in _read_entries(_results_files(scope)[0]):
+            if d.get("url") == url and d.get("plugins_installed"):
+                return d["plugins_installed"]
+    return []
+
+def _restore_activation(url: str, updated_path: Optional[str], before: list[dict], after: list[dict]) -> dict:
+    """Filet de sécurité : WordPress désactive un plugin actif avant d'en remplacer les fichiers, et
+    l'agent ne le réactive qu'après une mise à jour réussie, sans vérifier. Pendant ce temps, des
+    extensions qui en dépendent (ex. extensions WooCommerce) peuvent se désactiver elles-mêmes, et
+    personne ne les rallume. On réactive donc tout plugin actif avant la mise à jour et relu inactif
+    après — jamais un plugin qui était déjà inactif. Le plugin mis à jour passe en premier : les
+    extensions refusent souvent de s'activer sans lui.
+    Renvoie {"reactivated": [noms], "failed": [(nom, erreur)]}."""
+    after_by_path = {p.get("path"): p for p in after if p.get("path")}
+    to_restore = [p for p in before
+                  if p.get("is_active") and p.get("path") in after_by_path
+                  and after_by_path[p["path"]].get("is_active") is False]
+    to_restore.sort(key=lambda p: p["path"] != updated_path)
+    out = {"reactivated": [], "failed": []}
+    for p in to_restore:
+        path, name = p["path"], p.get("name") or p["path"]
+        if not _is_manageable_plugin_path(path):
+            out["failed"].append((name, "plugin non géré par l'agent (chemin non reconnu)"))
+            continue
+        res = activate_plugin_via_agent(url, path)
+        if res.get("success"):
+            set_plugin_active_in_results(url, path, True)
+            out["reactivated"].append(name)
+            print(f"[audit] ♻️  update-plugin : {path} resté désactivé sur {url}, réactivé")
+        else:
+            error = res.get("error", "Erreur inconnue")
+            out["failed"].append((name, error))
+            print(f"[audit] ❌ update-plugin : {path} resté désactivé sur {url}, réactivation échouée : {error}")
+            if job_guard.classify_error(error) != "other":
+                break  # site qui bloque ou ne répond plus : inutile d'insister sur les suivants
+    return out
+
 @app.post("/api/update-plugin", response_model=PluginUpdateResponse, dependencies=[Depends(require_api_key)])
 async def update_plugin(request: Request, body: PluginUpdateRequest):
     """
-    Déclenche la mise à jour d'un plugin spécifique via l'Agent WordPress.
+    Déclenche la mise à jour d'un plugin spécifique via l'Agent WordPress, vérifie que les plugins
+    actifs le sont restés (sinon les réactive) et inscrit la demande dans l'historique des mises à jour.
     """
     print(f"[audit] /api/update-plugin from {request.client.host} url={body.url} plugin={body.plugin_slug}")
     _check_site_url(body.url)
     import asyncio
+    plugins_before = _site_plugins_before(body.url)
+    before = _installed_by_slug(plugins_before).get(body.plugin_slug)
     result = await asyncio.to_thread(update_plugin_via_agent, body.url, body.plugin_slug)
-    if result.get('success'):
+    error = None if result.get('success') else result.get('error', 'Erreur inconnue')
+
+    # Relecture du site : toujours après un succès. Après un échec, la mise à jour affichée vient
+    # peut-être d'une lecture périmée (plugin déjà mis à jour entre-temps, par exemple automatiquement
+    # par WordPress), et des plugins ont pu rester désactivés : on relit — sauf si le site bloque ou ne
+    # répond pas, une requête de plus ne ferait qu'augmenter le risque de bannissement.
+    refresh = {'success': False}
+    if error is None or job_guard.classify_error(error) == "other":
         refresh = await asyncio.to_thread(refresh_site_in_results, body.url)
         if not refresh.get('success'):
             print(f"[audit] ⚠️  results.json non rafraîchi pour {body.url}: {refresh.get('error')}")
-        # L'agent répond « Déjà à jour » (succès) quand WordPress ne peut pas télécharger
-        # la mise à jour (ex. licence Breakdance refusée) : la vérité, c'est que le plugin
-        # n'a plus de mise à jour en attente une fois le site relu.
-        elif _still_pending(refresh.get('updates_needed'), body.plugin_slug):
-            print(f"[audit] ❌ update-plugin sans effet pour {body.url} ({body.plugin_slug}): mise à jour toujours en attente")
-            raise HTTPException(status_code=400, detail="Mise à jour non appliquée (toujours en attente sur le site)")
-        return PluginUpdateResponse(success=True, message=result.get('message', 'Plugin mis à jour avec succès'))
-    error = result.get('error', 'Erreur inconnue')
-    # Échec : la mise à jour affichée vient peut-être d'une lecture périmée (plugin déjà mis à jour entre-temps,
-    # par exemple automatiquement par WordPress). On relit le site — sauf s'il bloque ou ne répond pas : une
-    # requête de plus ne ferait qu'augmenter le risque de bannissement. « Déjà à jour » seulement si le plugin
-    # est bien installé et n'a plus de mise à jour en attente.
-    if job_guard.classify_error(error) == "other":
-        refresh = await asyncio.to_thread(refresh_site_in_results, body.url)
-        plugin = _installed_by_slug(refresh.get('plugins_installed')).get(body.plugin_slug) if refresh.get('success') else None
-        if plugin and not _still_pending(refresh.get('updates_needed'), body.plugin_slug):
-            version = plugin.get('version')
-            print(f"[audit] ✅ update-plugin : {body.plugin_slug} déjà à jour sur {body.url} ({version})")
-            return PluginUpdateResponse(success=True, already_up_to_date=True,
-                                        message=f"Déjà à jour ({version})" if version else "Déjà à jour")
-    print(f"[audit] ❌ update-plugin échoué pour {body.url} ({body.plugin_slug}): {error}")
-    raise HTTPException(status_code=400, detail=error)
+    plugins_after = (refresh.get('plugins_installed') or []) if refresh.get('success') else []
+    after = _installed_by_slug(plugins_after).get(body.plugin_slug)
+    pending = bool(refresh.get('success')) and _still_pending(refresh.get('updates_needed'), body.plugin_slug)
+    updated_path = (after or before or {}).get("path")
+    restore = await asyncio.to_thread(_restore_activation, body.url, updated_path, plugins_before, plugins_after)
+
+    already_up_to_date = False
+    if error is None and pending:
+        # L'agent répond « Déjà à jour » (succès) quand WordPress ne peut pas télécharger la mise à jour
+        # (ex. licence Breakdance refusée) : la vérité, c'est la relecture du site.
+        status, message = "error", "Mise à jour non appliquée (toujours en attente sur le site)"
+    elif error is None:
+        status, message = "updated", result.get('message', 'Plugin mis à jour avec succès')
+    elif after and not pending:
+        # « Déjà à jour » seulement si le plugin est bien installé et n'a plus de mise à jour en attente.
+        version = after.get('version')
+        status, already_up_to_date = "already_up_to_date", True
+        message = f"Déjà à jour ({version})" if version else "Déjà à jour"
+    else:
+        status, message = "error", error
+
+    if restore["reactivated"]:
+        message += f" — resté(s) désactivé(s) puis réactivé(s) : {', '.join(restore['reactivated'])}"
+    if restore["failed"]:
+        # Mis à jour ou non, un plugin éteint sur le site est une erreur à montrer.
+        status = "error"
+        message += " — ⚠️ resté(s) DÉSACTIVÉ(s) sur le site : " + ", ".join(f"{n} ({e})" for n, e in restore["failed"])
+    if any(p.get("is_active") for p in plugins_before) and not refresh.get('success'):
+        message += " — état actif des plugins non vérifié"
+
+    is_active_after = (after or {}).get("is_active")
+    if (after or before or {}).get("name") in restore["reactivated"]:
+        is_active_after = True
+    update_history.record({
+        "url": body.url,
+        "plugin_slug": body.plugin_slug,
+        "plugin_name": (after or before or {}).get("name") or body.plugin_slug,
+        "status": status,
+        "old_version": (before or {}).get("version"),
+        "new_version": (after or {}).get("version"),
+        "was_active": (before or {}).get("is_active"),
+        "is_active": is_active_after,
+        "reactivated": restore["reactivated"],
+        "still_inactive": [n for n, _ in restore["failed"]],
+        "message": message,
+    })
+
+    if status == "error":
+        print(f"[audit] ❌ update-plugin échoué pour {body.url} ({body.plugin_slug}): {message}")
+        raise HTTPException(status_code=400, detail=message)
+    if already_up_to_date:
+        print(f"[audit] ✅ update-plugin : {body.plugin_slug} déjà à jour sur {body.url}")
+    return PluginUpdateResponse(success=True, already_up_to_date=already_up_to_date, message=message)
+
+@app.get("/api/plugins/update-history", dependencies=[Depends(require_api_key)])
+def plugin_update_history(since: Optional[str] = None, until: Optional[str] = None, url: Optional[str] = None,
+                          plugin: Optional[str] = None, limit: int = Query(200, ge=1, le=update_history.MAX_ENTRIES)):
+    """Historique des mises à jour de plugins lancées depuis la plateforme, la plus récente d'abord.
+    since/until : AAAA-MM-JJ (UTC, inclus) ; plugin : slug exact."""
+    for d in (since, until):
+        if d and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", d):
+            raise HTTPException(status_code=400, detail="Date attendue au format AAAA-MM-JJ")
+    return {"updates": update_history.read(limit=limit, since=since, until=until, url=url, plugin=plugin)}
 
 @app.post("/api/delete-theme", response_model=ThemeDeleteResponse, dependencies=[Depends(require_api_key)])
 async def delete_theme(request: Request, body: ThemeDeleteRequest):
