@@ -1,6 +1,7 @@
 # Sites du jeu de test (eval_hard_set/) : EXCLUS de l'entraînement.
 # Un nom par ligne, tel qu'il apparaît dans le dashboard (accents, majuscules et
-# ponctuation ignorés). Ajouter ici tout site ajouté à eval_hard_set/.
+# ponctuation ignorés). Ajouter ici tout site ajouté à scripts_entrainement/eval_hard_set/.
+# Lu par scripts_entrainement/3_generate_dataset.py et par l'espace « Entraînement IA ».
 COWORKING DU MOUTON
 LES SENS DU PIANO
 TRM

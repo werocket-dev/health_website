@@ -17,7 +17,7 @@ Ce qui a changé par rapport à l'ancienne version (étape 3 du réentraînement
   3. PLUS DE CAPTURE "contact mobile". L'audit ne capture la page contact qu'en bureau ;
      le modèle n'a donc jamais à juger un contact mobile.
 
-  4. SITES DU JEU DE TEST EXCLUS (eval_sites.txt). Les sites relus à la main pour la mesure ne
+  4. SITES DU JEU DE TEST EXCLUS (backend/eval_sites.txt). Les sites relus à la main pour la mesure ne
      doivent jamais servir à entraîner, sinon la mesure ne vaut plus rien.
 
   5. POLITESSE ET SÉCURITÉ : pause de 2 à 4 s entre deux sites (comme l'audit) et arrêt
@@ -37,14 +37,12 @@ import os
 # process forked"). Sans effet sur Linux/Dokploy.
 os.environ.setdefault("OBJC_DISABLE_INITIALIZE_FORK_SAFETY", "YES")
 
-import re
 import sys
 import json
 import random
 import asyncio
 import argparse
 import subprocess
-import unicodedata
 from playwright.async_api import async_playwright
 from dotenv import load_dotenv
 from urllib.parse import urlparse, urljoin
@@ -52,27 +50,14 @@ from urllib.parse import urlparse, urljoin
 BACKEND_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "backend"))
 sys.path.insert(0, BACKEND_DIR)
 from services import capture_settings as cs  # noqa: E402  (mêmes réglages que l'audit)
+from services import eval_sites  # noqa: E402  (sites du jeu de test : backend/eval_sites.txt)
 
 load_dotenv(os.path.join(BACKEND_DIR, ".env"))
 
 _PB_WORKER_SCRIPT = os.path.join(BACKEND_DIR, "pb_worker.py")
-EVAL_SITES_FILE = os.path.join(os.path.dirname(__file__), "eval_sites.txt")
 
 PAUSE_BETWEEN_SITES = (2, 4)
 MAX_CONSECUTIVE_SITE_FAILURES = 5
-
-
-def normalize(text: str) -> str:
-    """'Château de Roques' et 'CHATEAU_DE_ROQUES' doivent être reconnus comme le même site."""
-    text = unicodedata.normalize("NFD", text).encode("ascii", "ignore").decode().lower()
-    return re.sub(r"[^a-z0-9]", "", text)
-
-
-def load_excluded_sites() -> set[str]:
-    if not os.path.exists(EVAL_SITES_FILE):
-        return set()
-    with open(EVAL_SITES_FILE, encoding="utf-8") as f:
-        return {normalize(line) for line in f if line.strip() and not line.startswith("#")}
 
 
 def get_random_active_projects(limit: int) -> list[dict]:
@@ -161,9 +146,9 @@ async def capture_site(browser, site_name, url, dirs, rng):
 def build_sites(args) -> list[dict]:
     if args.url:
         return [{"project_name": urlparse(clean_url(u)).netloc, "site_url": u} for u in args.url]
-    excluded = load_excluded_sites()
+    excluded = eval_sites.load()
     sites = get_random_active_projects(args.limit + len(excluded))
-    kept = [s for s in sites if normalize(s["project_name"]) not in excluded]
+    kept = [s for s in sites if eval_sites.normalize(s["project_name"]) not in excluded]
     print(f"🧪 {len(sites)} sites tirés, {len(sites) - len(kept)} exclus (jeu de test), {len(kept[:args.limit])} gardés")
     return kept[:args.limit]
 

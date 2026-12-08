@@ -13,6 +13,7 @@ const NAV: { href: string; label: string; icon: IconName }[] = [
   { href: "/", label: "Tableau de bord", icon: "dashboard" },
   { href: "/sites", label: "Sites", icon: "globe" },
   { href: "/plugins", label: "Plugins", icon: "puzzle" },
+  { href: "/entrainement", label: "Entraînement IA", icon: "images" },
 ];
 
 const SCOPES: { value: Scope; label: string }[] = [

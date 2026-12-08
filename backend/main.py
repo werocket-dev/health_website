@@ -10,6 +10,7 @@ os.environ.setdefault("OBJC_DISABLE_INITIALIZE_FORK_SAFETY", "YES")
 
 import asyncio
 import json
+from datetime import datetime
 import re
 import secrets
 import sentry_sdk
@@ -18,6 +19,7 @@ from sentry_sdk.integrations.starlette import StarletteIntegration
 from fastapi import FastAPI, BackgroundTasks, HTTPException, Request, Depends, Header, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
+from starlette.background import BackgroundTask
 from pydantic import BaseModel
 from typing import List, Optional
 from dotenv import load_dotenv
@@ -37,7 +39,7 @@ from audit_engine import (
 )
 from services.config import RESULTS_FILE, LAST_AUDIT_FILE, scope_files
 from services.pocketbase_client import is_php_obsolete
-from services import audit_report, breakdance_zip, captures, ia_verdicts, job_guard, mailer, operations_log, plugin_zip, update_history, url_guard
+from services import audit_report, breakdance_zip, captures, eval_sites, ia_verdicts, job_guard, mailer, operations_log, plugin_zip, update_history, url_guard
 
 # Chargement des variables d'environnement
 load_dotenv()
@@ -1047,8 +1049,60 @@ def set_ia_verdict(body: IaVerdictRequest):
     flagged = [c for c, score in scores.items() if score <= IA_SEUIL_OK]
     if body.verdict is not None and not flagged:
         raise HTTPException(status_code=400, detail="Aucune capture signalée par l'IA sur ce site")
-    entry = ia_verdicts.save(body.url, body.verdict, scores, flagged, body.scope)
+    entry = ia_verdicts.save(body.url, body.verdict, scores, flagged, body.scope, client=d.get("client"))
     return {"verdict": entry}
+
+# ============================================================================
+# ESPACE « ENTRAÎNEMENT IA » — les captures rangées par les verdicts, à télécharger
+# ============================================================================
+
+def _ia_labels() -> list[dict]:
+    """Les copies de data/ia_labels, avec le nom du client (repris des résultats pour les avis
+    enregistrés avant qu'il soit noté) et l'indication « site du jeu de test »."""
+    clients = {}
+    for scope in ("test", "parc"):  # le nom du parc l'emporte
+        for d in _read_entries(_results_files(scope)[0]):
+            if d.get("url") and d.get("client"):
+                clients[d["url"]] = d["client"]
+    excluded = eval_sites.load()
+    items = ia_verdicts.list_labels()
+    for item in items:
+        item["client"] = item["client"] or clients.get(item["url"])
+        item["jeu_de_test"] = bool(item["client"]) and eval_sites.normalize(item["client"]) in excluded
+    return items
+
+@app.get("/api/ia-labels", dependencies=[Depends(require_api_key)])
+def list_ia_labels():
+    """Captures rangées par les verdicts (cassé / fausse alerte), les plus récentes d'abord."""
+    items = _ia_labels()
+    counts = {v: sum(1 for i in items if i["verdict"] == v) for v in ia_verdicts.VERDICTS}
+    return {"labels": items, "counts": counts, "jeu_de_test": sum(1 for i in items if i["jeu_de_test"])}
+
+@app.get("/api/ia-labels/image/{verdict}/{filename}", dependencies=[Depends(require_api_key)])
+def get_ia_label_image(verdict: str, filename: str):
+    path = ia_verdicts.label_path(verdict, filename)
+    if not path:
+        raise HTTPException(status_code=404, detail="Image introuvable")
+    return FileResponse(path, media_type="image/png", headers={"Cache-Control": "private, max-age=3600"})
+
+@app.get("/api/ia-labels.zip", dependencies=[Depends(require_api_key)])
+def download_ia_labels():
+    """Zip du jeu d'entraînement (broken/, healthy/, labels.json), fabriqué à la demande dans un
+    fichier temporaire supprimé une fois envoyé."""
+    import tempfile
+    items = _ia_labels()
+    if not items:
+        raise HTTPException(status_code=404, detail="Aucune capture rangée pour l'instant")
+    fd, tmp_path = tempfile.mkstemp(suffix=".zip")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            ia_verdicts.write_zip(f, items)
+    except Exception:
+        os.remove(tmp_path)
+        raise
+    filename = f"entrainement_ia_{datetime.now().strftime('%Y-%m-%d')}.zip"
+    return FileResponse(tmp_path, media_type="application/zip", filename=filename,
+                        background=BackgroundTask(os.remove, tmp_path))
 
 @app.post("/api/plugins/zip", dependencies=[Depends(require_api_key)])
 async def upload_plugin_zip(request: Request):

@@ -40,6 +40,9 @@ async function proxy(request: NextRequest, path: string[]) {
   const headers: Record<string, string> = { "Content-Type": response.headers.get("Content-Type") || "application/json" };
   const cacheControl = response.headers.get("Cache-Control");
   if (cacheControl) headers["Cache-Control"] = cacheControl;
+  // Nom du fichier proposé au téléchargement (zip du jeu d'entraînement IA, par exemple).
+  const disposition = response.headers.get("Content-Disposition");
+  if (disposition) headers["Content-Disposition"] = disposition;
   return new NextResponse(body, { status: response.status, headers });
 }
 
