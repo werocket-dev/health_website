@@ -39,7 +39,7 @@ from audit_engine import (
 )
 from services.config import RESULTS_FILE, LAST_AUDIT_FILE, scope_files
 from services.pocketbase_client import is_php_obsolete
-from services import audit_report, breakdance_zip, captures, eval_sites, ia_verdicts, job_guard, mailer, operations_log, plugin_zip, update_history, url_guard
+from services import actions, audit_report, breakdance_zip, captures, eval_sites, ia_verdicts, job_guard, mailer, operations_log, plugin_zip, update_history, url_guard
 
 # Chargement des variables d'environnement
 load_dotenv()
@@ -1050,7 +1050,40 @@ def set_ia_verdict(body: IaVerdictRequest):
     if body.verdict is not None and not flagged:
         raise HTTPException(status_code=400, detail="Aucune capture signalée par l'IA sur ce site")
     entry = ia_verdicts.save(body.url, body.verdict, scores, flagged, body.scope, client=d.get("client"))
+    actions.on_verdict(body.scope, body.url, d.get("client"), entry)  # « bien cassé » → Actions à mener
     return {"verdict": entry}
+
+# ============================================================================
+# ACTIONS À MENER — sites confirmés cassés, ticket par mail à la cheffe de projet
+# ============================================================================
+
+@app.get("/api/actions", dependencies=[Depends(require_api_key)])
+def list_actions(scope: str = "parc"):
+    _results_files(scope)  # 400 si le périmètre est inconnu
+    items = [{**a, "ticket": actions.default_ticket(a) if a.get("status") == "a_traiter" else None}
+             for a in actions.list_actions(scope)]
+    return {"actions": items, "ticket_configured": actions.ticket_configured()}
+
+class TicketRequest(BaseModel):
+    message: str
+
+@app.post("/api/actions/{action_id}/ticket", dependencies=[Depends(require_api_key)])
+def send_action_ticket(action_id: str, body: TicketRequest):
+    """Envoie le ticket (mail Brevo à TICKET_MAIL_TO, captures en pièces jointes)."""
+    try:
+        return {"action": actions.send_ticket(action_id, body.message)}
+    except actions.ActionError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except mailer.MailError as e:
+        sentry_sdk.capture_exception(e)
+        raise HTTPException(status_code=502, detail="Brevo a refusé l'envoi du mail (voir Sentry)")
+
+@app.post("/api/actions/{action_id}/resolve", dependencies=[Depends(require_api_key)])
+def resolve_action(action_id: str):
+    try:
+        return {"action": actions.resolve(action_id)}
+    except actions.ActionError as e:
+        raise HTTPException(status_code=404, detail=str(e))
 
 # ============================================================================
 # ESPACE « ENTRAÎNEMENT IA » — les captures rangées par les verdicts, à télécharger

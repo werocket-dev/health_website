@@ -239,6 +239,11 @@ export function SiteDrawer({
                   <button onClick={() => setVerdict(null)} disabled={verdictSaving} className="text-xs underline cursor-pointer disabled:opacity-50" style={{ color: MUTED }}>
                     Annuler
                   </button>
+                  {site.verdict.verdict === "broken" && (
+                    <Link href="/actions" className="text-xs font-semibold underline" style={{ color: RED }}>
+                      Voir dans Actions à mener →
+                    </Link>
+                  )}
                 </div>
               ) : (
                 <div className="flex flex-wrap gap-2">
