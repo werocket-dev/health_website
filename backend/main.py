@@ -1050,7 +1050,6 @@ def set_ia_verdict(body: IaVerdictRequest):
     if body.verdict is not None and not flagged:
         raise HTTPException(status_code=400, detail="Aucune capture signalée par l'IA sur ce site")
     entry = ia_verdicts.save(body.url, body.verdict, scores, flagged, body.scope, client=d.get("client"))
-    actions.on_verdict(body.scope, body.url, d.get("client"), entry)  # « bien cassé » → Actions à mener
     return {"verdict": entry}
 
 # ============================================================================
@@ -1059,10 +1058,10 @@ def set_ia_verdict(body: IaVerdictRequest):
 
 @app.get("/api/actions", dependencies=[Depends(require_api_key)])
 def list_actions(scope: str = "parc"):
+    """Sites confirmés cassés (déduits des verdicts « cassé ») et suite donnée : ticket, résolution."""
     _results_files(scope)  # 400 si le périmètre est inconnu
-    items = [{**a, "ticket": actions.default_ticket(a) if a.get("status") == "a_traiter" else None}
-             for a in actions.list_actions(scope)]
-    return {"actions": items, "ticket_configured": actions.ticket_configured()}
+    return {"actions": actions.list_actions(scope), "ticket_problem": actions.ticket_problem(),
+            "ticket_max_chars": actions.MAX_MESSAGE_CHARS}
 
 class TicketRequest(BaseModel):
     message: str

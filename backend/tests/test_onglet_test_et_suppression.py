@@ -1304,7 +1304,7 @@ class SitesPageTests(TempFiles):
         send = lambda message: self.client.post(f"/api/actions/{action_id}/ticket", json={"message": message}, headers=self.h)
 
         with mock.patch.dict(os.environ, {"BREVO_API_KEY": "", "TICKET_MAIL_TO": ""}):
-            self.assertFalse(self.actions_list()["ticket_configured"])
+            self.assertIn("TICKET_MAIL_TO", self.actions_list()["ticket_problem"])
             self.assertEqual(send("Bonjour").status_code, 400)  # pas configuré : rien ne part
 
         with mock.patch.dict(os.environ, self.TICKET_ENV), mock.patch.object(mailer.requests, "post") as post:
@@ -1327,11 +1327,37 @@ class SitesPageTests(TempFiles):
         self.assertEqual(self.actions_list()["actions"][0]["status"], "ticket")
         r = self.client.post(f"/api/actions/{action_id}/resolve", headers=self.h)
         self.assertEqual(r.json()["action"]["status"], "resolue")
+        resolved_at = r.json()["action"]["resolved_at"]
+        with mock.patch.object(actions, "now_utc", return_value="2031-01-01 00:00:00"):
+            again = self.client.post(f"/api/actions/{action_id}/resolve", headers=self.h).json()["action"]
+        self.assertEqual(again["resolved_at"], resolved_at)  # déjà résolue : date inchangée
         self.assertEqual(self.client.post("/api/actions/inconnue/resolve", headers=self.h).status_code, 404)
         self.assertEqual(self.client.post(f"/api/actions/{action_id}/resolve").status_code, 401)
         # Un nouveau « cassé » après résolution ouvre une nouvelle action.
-        self.post("broken")
+        with mock.patch.object(ia_verdicts, "now_utc", return_value="2031-01-02 10:00:00"):
+            self.post("broken")
         self.assertEqual([a["status"] for a in self.actions_list()["actions"]], ["a_traiter", "resolue"])
+
+    def test_action_retiree_sans_ticket_et_qui_survit_a_un_nouvel_audit(self):
+        self.post("broken")
+        self.retake()  # nouvel audit : le verdict n'est plus « en cours » dans la fiche...
+        items = self.actions_list()["actions"]
+        self.assertEqual([a["status"] for a in items], ["a_traiter"])  # ...mais l'action reste
+        r = self.client.post(f"/api/actions/{items[0]['id']}/resolve", headers=self.h)  # site réparé : on la retire
+        self.assertEqual(r.json()["action"]["status"], "resolue")
+        self.assertEqual([a["status"] for a in self.actions_list()["actions"]], ["resolue"])
+
+    def test_un_ticket_ouvert_bloque_un_second_envoi(self):
+        self.post("broken")
+        action_id = self.actions_list()["actions"][0]["id"]
+        with mock.patch.dict(os.environ, self.TICKET_ENV), mock.patch.object(mailer.requests, "post") as post:
+            post.return_value.status_code = 201
+            self.client.post(f"/api/actions/{action_id}/ticket", json={"message": "Bonjour"}, headers=self.h)
+            # Nouvel avis « cassé » sur le même site pendant que le ticket est ouvert : pas de second ticket proposé.
+            with mock.patch.object(ia_verdicts, "now_utc", return_value="2031-01-02 10:00:00"):
+                self.post("broken")
+            self.assertEqual([a["status"] for a in self.actions_list()["actions"]], ["ticket"])
+            self.assertEqual(post.call_count, 1)
 
     def test_brevo_refuse_le_ticket(self):
         self.post("broken")

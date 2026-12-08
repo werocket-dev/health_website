@@ -8,6 +8,9 @@ export const RED = "#DC2626";
 export const ORANGE = "#B45309";
 export const GREEN = "#087A61";
 
+/** Bouton secondaire : texte foncé, bordure grise, fond blanc. */
+export const SECONDARY_OUTLINE = { color: INK, borderColor: "rgba(23,25,28,0.15)", background: "#FFFFFF" };
+
 /** Bouton secondaire « danger » (suppression) : texte rouge, bordure rouge pâle, fond blanc. */
 export const DANGER_OUTLINE = { color: RED, borderColor: "rgba(220,38,38,0.3)", background: "#FFFFFF" };
 

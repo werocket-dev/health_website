@@ -136,4 +136,7 @@ export function compareSites(a: SiteOverview, b: SiteOverview, latestWp: string 
 export const captureUrl = (s: SiteOverview, capture: Capture, scope: string) =>
   `/api/backend/captures/${capture}?url=${encodeURIComponent(s.url)}&scope=${scope}&v=${encodeURIComponent(s.captures[capture]?.taken_at ?? "")}`;
 
+/** Copie d'une capture rangée par un verdict (« broken/exemple.fr_contact_….png »), via le proxy. */
+export const iaLabelUrl = (label: string) => `/api/backend/ia-labels/image/${label.split("/").map(encodeURIComponent).join("/")}`;
+
 export const domainOf = (url: string) => url.replace(/^https?:\/\//, "").replace(/\/$/, "");

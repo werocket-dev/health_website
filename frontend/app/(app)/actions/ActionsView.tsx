@@ -4,43 +4,43 @@ import axios from "axios";
 import Link from "next/link";
 import { useState } from "react";
 import { PageHeading } from "@/components/layout/AppShell";
+import { FilterChips } from "@/components/ui/FilterChips";
 import { API_URL, errorDetail, type Scope } from "@/lib/jobs";
 import { formatDateTime, plural } from "@/lib/format";
 import { useScopedFetch } from "@/lib/scopedFetch";
-import { BORDER, GREEN, INK, MUTED, ORANGE, RED } from "@/lib/ui";
-import { CAPTURE_LABEL, domainOf, type Capture } from "../sites/sitesData";
+import { BORDER, GREEN, INK, MUTED, ORANGE, RED, SECONDARY_OUTLINE } from "@/lib/ui";
+import { CAPTURE_LABEL, domainOf, iaLabelUrl, type Capture } from "../sites/sitesData";
 
-type Status = "a_traiter" | "ticket" | "resolue";
+type Status = "a_traiter" | "envoi" | "ticket" | "resolue";
 
 type Action = {
-  id: string;
-  scope: string;
+  id: string; // stable : le même avant et après l'envoi du ticket
   url: string;
   client: string | null;
   status: Status;
-  created_at: string;
-  verdict_at: string | null;
+  verdict_at: string;
   scores: Partial<Record<Capture, number>>;
   flagged: Capture[];
-  labels: string[]; // « broken/exemple.fr_contact_20261208-133716.png »
-  ticket: { subject: string; message: string } | null; // proposé tant que le ticket n'est pas parti
+  labels: string[]; // captures encore présentes : « broken/exemple.fr_contact_20261208-133716.png »
+  ticket?: { subject: string; message: string }; // ticket proposé, pour les actions à traiter
   ticket_sent_at?: string;
-  ticket_subject?: string;
   ticket_message?: string;
   resolved_at?: string;
 };
 
-type ActionsResponse = { actions: Action[]; ticket_configured: boolean };
+type ActionsResponse = { actions: Action[]; ticket_problem: string | null; ticket_max_chars: number };
+type Filter = "a_traiter" | "ticket" | "resolue";
 
-const FILTERS: { id: Status; label: string }[] = [
+const FILTERS: { id: Filter; label: string }[] = [
   { id: "a_traiter", label: "À traiter" },
   { id: "ticket", label: "Ticket envoyé" },
   { id: "resolue", label: "Résolues" },
 ];
 
-const labelUrl = (label: string) => `${API_URL}/ia-labels/image/${label.split("/").map(encodeURIComponent).join("/")}`;
+// « envoi » (le mail part) est rangé avec les tickets envoyés.
+const filterOf = (status: Status): Filter => (status === "envoi" ? "ticket" : status);
 
-function TicketComposer({ action, onSent, onCancel }: { action: Action; onSent: () => void; onCancel: () => void }) {
+function TicketComposer({ action, maxChars, onSent, onCancel }: { action: Action; maxChars: number; onSent: () => void; onCancel: () => void }) {
   const [message, setMessage] = useState(action.ticket?.message ?? "");
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -61,7 +61,7 @@ function TicketComposer({ action, onSent, onCancel }: { action: Action; onSent: 
     <div className="mt-4 rounded-lg border p-4 space-y-3" style={{ borderColor: BORDER, background: "rgba(23,25,28,0.02)" }}>
       <div className="text-xs space-y-1" style={{ color: MUTED }}>
         <p>
-          <span className="font-semibold">À :</span> la cheffe de projet (adresse réglée dans le backend, TICKET_MAIL_TO)
+          <span className="font-semibold">À :</span> la cheffe de projet
         </p>
         <p>
           <span className="font-semibold">Objet :</span> <span style={{ color: INK }}>{action.ticket?.subject}</span>
@@ -74,7 +74,7 @@ function TicketComposer({ action, onSent, onCancel }: { action: Action; onSent: 
         value={message}
         onChange={(e) => setMessage(e.target.value)}
         rows={9}
-        maxLength={5000}
+        maxLength={maxChars}
         className="w-full rounded-lg border px-3 py-2 text-sm"
         style={{ borderColor: "rgba(23,25,28,0.15)", background: "#FFFFFF", color: INK }}
       />
@@ -92,7 +92,7 @@ function TicketComposer({ action, onSent, onCancel }: { action: Action; onSent: 
           onClick={onCancel}
           disabled={sending}
           className="px-3.5 py-2 rounded-lg text-sm font-semibold border cursor-pointer disabled:opacity-50"
-          style={{ background: "#FFFFFF", borderColor: "rgba(23,25,28,0.15)", color: INK }}
+          style={SECONDARY_OUTLINE}
         >
           Annuler
         </button>
@@ -101,7 +101,7 @@ function TicketComposer({ action, onSent, onCancel }: { action: Action; onSent: 
   );
 }
 
-function ActionCard({ action, ticketConfigured, onChanged }: { action: Action; ticketConfigured: boolean; onChanged: () => void }) {
+function ActionCard({ action, ticketProblem, maxChars, onChanged }: { action: Action; ticketProblem: string | null; maxChars: number; onChanged: () => void }) {
   const [composing, setComposing] = useState(false);
   const [resolving, setResolving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -129,21 +129,37 @@ function ActionCard({ action, ticketConfigured, onChanged }: { action: Action; t
             {domainOf(action.url)} ↗
           </a>
           <p className="text-xs mt-1.5" style={{ color: MUTED }}>
-            Confirmé cassé le {formatDateTime(action.verdict_at ?? action.created_at)} ·{" "}
+            Confirmé cassé le {formatDateTime(action.verdict_at)} ·{" "}
             {action.flagged.map((c) => `${CAPTURE_LABEL[c]} ${action.scores[c] ?? "—"} %`).join(" · ")}
           </p>
         </div>
         <div className="flex items-center gap-2">
           {action.status === "a_traiter" && !composing && (
-            <button
-              onClick={() => setComposing(true)}
-              disabled={!ticketConfigured}
-              title={ticketConfigured ? undefined : "Envoi non configuré (TICKET_MAIL_TO)"}
-              className="px-3.5 py-2 rounded-lg text-sm font-semibold cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-              style={{ background: RED, color: "#FFFFFF" }}
-            >
-              Préparer le ticket
-            </button>
+            <>
+              <button
+                onClick={resolve}
+                disabled={resolving}
+                title="Le site a été réparé, ou l'alerte n'a plus lieu d'être : l'action passe dans Résolues, sans ticket"
+                className="px-3 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer disabled:opacity-50"
+                style={SECONDARY_OUTLINE}
+              >
+                Retirer
+              </button>
+              <button
+                onClick={() => setComposing(true)}
+                disabled={Boolean(ticketProblem)}
+                title={ticketProblem ?? undefined}
+                className="px-3.5 py-2 rounded-lg text-sm font-semibold cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                style={{ background: RED, color: "#FFFFFF" }}
+              >
+                Préparer le ticket
+              </button>
+            </>
+          )}
+          {action.status === "envoi" && (
+            <span className="text-sm font-semibold" style={{ color: ORANGE }}>
+              Envoi du ticket en cours…
+            </span>
           )}
           {action.status === "ticket" && (
             <>
@@ -154,7 +170,7 @@ function ActionCard({ action, ticketConfigured, onChanged }: { action: Action; t
                 onClick={resolve}
                 disabled={resolving}
                 className="px-3 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer disabled:opacity-50"
-                style={{ background: "#FFFFFF", borderColor: "rgba(23,25,28,0.15)", color: INK }}
+                style={SECONDARY_OUTLINE}
               >
                 Marquer comme résolu
               </button>
@@ -171,9 +187,9 @@ function ActionCard({ action, ticketConfigured, onChanged }: { action: Action; t
       {action.labels.length > 0 && (
         <div className="flex gap-3 mt-4">
           {action.labels.map((label) => (
-            <a key={label} href={labelUrl(label)} target="_blank" rel="noopener noreferrer" className="block w-28 shrink-0">
+            <a key={label} href={iaLabelUrl(label)} target="_blank" rel="noopener noreferrer" className="block w-28 shrink-0">
               {/* eslint-disable-next-line @next/next/no-img-element -- capture servie par le backend via le proxy authentifié */}
-              <img src={labelUrl(label)} alt="Capture signalée" className="w-28 h-36 object-cover object-top rounded-md border" style={{ borderColor: BORDER }} loading="lazy" />
+              <img src={iaLabelUrl(label)} alt="Capture signalée" className="w-28 h-36 object-cover object-top rounded-md border" style={{ borderColor: BORDER }} loading="lazy" />
             </a>
           ))}
         </div>
@@ -188,7 +204,7 @@ function ActionCard({ action, ticketConfigured, onChanged }: { action: Action; t
         </details>
       )}
 
-      {composing && <TicketComposer action={action} onSent={onChanged} onCancel={() => setComposing(false)} />}
+      {composing && <TicketComposer action={action} maxChars={maxChars} onSent={onChanged} onCancel={() => setComposing(false)} />}
       {error && <p className="text-xs mt-2" style={{ color: RED }}>{error}</p>}
     </li>
   );
@@ -200,50 +216,31 @@ function ActionCard({ action, ticketConfigured, onChanged }: { action: Action; t
  */
 export function ActionsView({ scope }: { scope: Scope }) {
   const [reloadKey, setReloadKey] = useState(0);
-  const [filter, setFilter] = useState<Status>("a_traiter");
+  const [filter, setFilter] = useState<Filter>("a_traiter");
   const { data, loading, error } = useScopedFetch<ActionsResponse>("/actions", scope, reloadKey, "Impossible de charger les actions");
   const reload = () => setReloadKey((k) => k + 1);
 
   const all = data?.actions ?? [];
-  const count = (s: Status) => all.filter((a) => a.status === s).length;
-  const visible = all.filter((a) => a.status === filter);
+  const counts: Record<Filter, number> = { a_traiter: 0, ticket: 0, resolue: 0 };
+  for (const a of all) counts[filterOf(a.status)] += 1;
+  const visible = all.filter((a) => filterOf(a.status) === filter);
 
   return (
     <div className="px-8 py-7">
       <div className="space-y-5">
         <PageHeading
           title="Actions à mener"
-          subtitle={data ? `${plural(count("a_traiter"), "site")} à traiter · ${plural(count("ticket"), "ticket")} en cours` : undefined}
+          subtitle={data ? `${plural(counts.a_traiter, "site")} à traiter · ${plural(counts.ticket, "ticket")} en cours` : undefined}
         />
 
-        {data && !data.ticket_configured && (
+        {data?.ticket_problem && (
           <p className="rounded-lg px-4 py-3 text-[13px]" style={{ background: "#FEF3C7", color: "#78350F" }}>
-            L&apos;envoi des tickets n&apos;est pas configuré : ajoute <code>TICKET_MAIL_TO</code> (adresse de la cheffe de projet) dans le .env du
-            backend, à côté de la configuration Brevo.
+            {data.ticket_problem}
           </p>
         )}
 
         <div className="flex flex-wrap items-center gap-2">
-          {FILTERS.map((f) => {
-            const active = f.id === filter;
-            return (
-              <button
-                key={f.id}
-                onClick={() => setFilter(f.id)}
-                className="px-3 py-1.5 rounded-full text-[13px] font-medium cursor-pointer transition-colors border"
-                style={
-                  active
-                    ? { background: INK, color: "#FFFFFF", borderColor: "transparent" }
-                    : { background: "#FFFFFF", color: count(f.id) ? INK : "#9AA0A6", borderColor: BORDER }
-                }
-              >
-                {f.label}
-                <span className="ml-1.5 tabular-nums" style={{ opacity: 0.6 }}>
-                  {count(f.id)}
-                </span>
-              </button>
-            );
-          })}
+          <FilterChips items={FILTERS} active={filter} counts={counts} onSelect={setFilter} />
         </div>
 
         {error && <p className="text-sm" style={{ color: RED }}>{error}</p>}
@@ -269,7 +266,7 @@ export function ActionsView({ scope }: { scope: Scope }) {
         ) : (
           <ul className="space-y-3">
             {visible.map((a) => (
-              <ActionCard key={a.id} action={a} ticketConfigured={Boolean(data?.ticket_configured)} onChanged={reload} />
+              <ActionCard key={a.id} action={a} ticketProblem={data?.ticket_problem ?? null} maxChars={data?.ticket_max_chars ?? 5000} onChanged={reload} />
             ))}
           </ul>
         )}
