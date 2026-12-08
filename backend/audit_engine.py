@@ -20,6 +20,10 @@ from dotenv import load_dotenv
 from services.config import scope_files
 from services.json_store import results_lock, write_json_atomic, merge_audit_results
 from services import capture_settings as cs
+
+# Délai maximal pour capturer un site (accueil + mobile + contact). Le pire cas normal, tous délais
+# Playwright atteints, est d'environ 3 min ; au-delà, Chromium est figé : on le relance.
+SITE_CAPTURE_TIMEOUT_S = 200
 from services.agent_client import (
     connect_to_agent,
     update_plugin_via_agent,
@@ -126,6 +130,84 @@ def is_partial_audit(scope: str, sites_list, limit) -> bool:
     return scope != "test" and (sites_list is not None or bool(limit))
 
 
+async def _capture_site(browser, url: str, img_path: str, scope: str, stage: dict):
+    """Captures accueil + mobile + contact d'un site. `stage["name"]` suit l'étape en cours : si le
+    délai global est dépassé, on sait où Chromium s'est figé."""
+    stage["name"] = "ouverture du navigateur"
+    context = await browser.new_context(
+        viewport=cs.random_desktop_viewport(),
+        user_agent=cs.DESKTOP_USER_AGENT
+    )
+    page = await context.new_page()
+    stage["name"] = "chargement de l'accueil"
+    home_response = await page.goto(url, wait_until="load", timeout=cs.HOME_TIMEOUT_MS)
+    # Statut HTTP de l'accueil : un 403/500 est un site bloqué ou en erreur,
+    # pas un verdict visuel à demander à l'IA.
+    http_status = home_response.status if home_response else None
+
+    # ⚡ CRUCIAL : On attend 4 secondes pour que le JavaScript se termine
+    # (Divi, Elementor et autres builders ont besoin de ce délai)
+    stage["name"] = "attente après chargement"
+    await page.wait_for_timeout(cs.WAIT_AFTER_LOAD_MS)
+
+    # Récupération du HTML COMPLET (avec JS exécuté)
+    stage["name"] = "lecture du HTML"
+    html_content = await page.content()
+
+    stage["name"] = "capture de l'accueil"
+    await page.screenshot(path=img_path)
+
+    # Capture mobile — contexte séparé avec un viewport fixe (390x844) qui
+    # matche celui utilisé pour générer le dataset d'entraînement, pour que
+    # l'IA évalue un rendu mobile réaliste plutôt qu'un desktop redimensionné.
+    stage["name"] = "capture mobile"
+    mobile_img_path = new_capture_path(url, "mobile", scope)
+    try:
+        mobile_context = await browser.new_context(
+            viewport=cs.MOBILE_VIEWPORT,
+            user_agent=cs.MOBILE_USER_AGENT
+        )
+        mobile_page = await mobile_context.new_page()
+        await mobile_page.goto(url, wait_until="load", timeout=cs.HOME_TIMEOUT_MS)
+        await mobile_page.wait_for_timeout(cs.WAIT_AFTER_LOAD_MS)
+        await mobile_page.screenshot(path=mobile_img_path)
+        await mobile_page.close()
+        await mobile_context.close()
+    except Exception:
+        mobile_img_path = None
+
+    # Contact page capture — on stocke le chemin, TF sera appelé plus tard
+    from urllib.parse import urljoin
+    contact_img_path = None
+    stage["name"] = "page contact"
+    for slug in cs.CONTACT_SLUGS:
+        try:
+            contact_url = urljoin(url, slug)
+            response = await page.goto(contact_url, wait_until="load", timeout=cs.CONTACT_TIMEOUT_MS)
+            if response and response.status == 200:
+                await page.wait_for_timeout(cs.CONTACT_WAIT_AFTER_LOAD_MS)
+                _contact_path = new_capture_path(url, "contact", scope)
+                await page.screenshot(path=_contact_path)
+                contact_img_path = _contact_path
+                break
+        except Exception:
+            continue
+
+    stage["name"] = "fermeture de la page"
+    await page.close()
+    await context.close()
+    return http_status, html_content, mobile_img_path, contact_img_path
+
+
+async def _relaunch_browser(p, browser):
+    """Ferme un Chromium peut-être figé (sans l'attendre indéfiniment) et en lance un neuf."""
+    try:
+        await asyncio.wait_for(browser.close(), timeout=15)
+    except Exception:
+        pass
+    return await p.chromium.launch(headless=True)
+
+
 async def run_audit(sites_list=None, progress_callback=None, limit=None, random_sample=False, scope="parc"):
     def _progress(percent: int, label: str, status: str = "running"):
         if progress_callback:
@@ -224,61 +306,15 @@ async def run_audit(sites_list=None, progress_callback=None, limit=None, random_
 
             # A. Capture d'écran + scraping + agent
             try:
-                context = await browser.new_context(
-                    viewport=cs.random_desktop_viewport(),
-                    user_agent=cs.DESKTOP_USER_AGENT
-                )
-                page = await context.new_page()
-                home_response = await page.goto(url, wait_until="load", timeout=cs.HOME_TIMEOUT_MS)
-                # Statut HTTP de l'accueil : un 403/500 est un site bloqué ou en erreur,
-                # pas un verdict visuel à demander à l'IA.
-                http_status = home_response.status if home_response else None
-
-                # ⚡ CRUCIAL : On attend 4 secondes pour que le JavaScript se termine
-                # (Divi, Elementor et autres builders ont besoin de ce délai)
-                await page.wait_for_timeout(cs.WAIT_AFTER_LOAD_MS)
-
-                # Récupération du HTML COMPLET (avec JS exécuté)
-                html_content = await page.content()
-
-                await page.screenshot(path=img_path)
-
-                # Capture mobile — contexte séparé avec un viewport fixe (390x844) qui
-                # matche celui utilisé pour générer le dataset d'entraînement, pour que
-                # l'IA évalue un rendu mobile réaliste plutôt qu'un desktop redimensionné.
-                mobile_img_path = new_capture_path(url, "mobile", scope)
+                stage = {"name": "démarrage"}
                 try:
-                    mobile_context = await browser.new_context(
-                        viewport=cs.MOBILE_VIEWPORT,
-                        user_agent=cs.MOBILE_USER_AGENT
-                    )
-                    mobile_page = await mobile_context.new_page()
-                    await mobile_page.goto(url, wait_until="load", timeout=cs.HOME_TIMEOUT_MS)
-                    await mobile_page.wait_for_timeout(cs.WAIT_AFTER_LOAD_MS)
-                    await mobile_page.screenshot(path=mobile_img_path)
-                    await mobile_page.close()
-                    await mobile_context.close()
-                except Exception:
-                    mobile_img_path = None
-
-                # Contact page capture — on stocke le chemin, TF sera appelé plus tard
-                from urllib.parse import urljoin
-                contact_img_path = None
-                for slug in cs.CONTACT_SLUGS:
-                    try:
-                        contact_url = urljoin(url, slug)
-                        response = await page.goto(contact_url, wait_until="load", timeout=cs.CONTACT_TIMEOUT_MS)
-                        if response and response.status == 200:
-                            await page.wait_for_timeout(cs.CONTACT_WAIT_AFTER_LOAD_MS)
-                            _contact_path = new_capture_path(url, "contact", scope)
-                            await page.screenshot(path=_contact_path)
-                            contact_img_path = _contact_path
-                            break
-                    except Exception:
-                        continue
-
-                await page.close()
-                await context.close()
+                    http_status, html_content, mobile_img_path, contact_img_path = await asyncio.wait_for(
+                        _capture_site(browser, url, img_path, scope, stage), timeout=SITE_CAPTURE_TIMEOUT_S)
+                except asyncio.TimeoutError:
+                    # Sans ce délai, un Chromium figé bloquait tout l'audit (nuit du 7 au 8/12, site 613/821).
+                    print(f"   ⛔ Capture bloquée plus de {SITE_CAPTURE_TIMEOUT_S}s à l'étape « {stage['name']} » — Chromium relancé, site suivant")
+                    browser = await _relaunch_browser(p, browser)
+                    raise RuntimeError(f"Capture bloquée plus de {SITE_CAPTURE_TIMEOUT_S}s (étape : {stage['name']})")
 
                 # ============================================
                 # B. MODE HYBRIDE : Agent WordPress en priorité
@@ -389,7 +425,10 @@ async def run_audit(sites_list=None, progress_callback=None, limit=None, random_
                 pause = random.uniform(2, 4)
                 await asyncio.sleep(pause)
 
-        await browser.close()
+        try:
+            await asyncio.wait_for(browser.close(), timeout=30)
+        except Exception as e:
+            print(f"⚠️  Fermeture de Chromium impossible : {e!r}")
 
     # ─────────────────────────────────────────────────────────────────────────
     # PHASE 2 : TF — analyse visuelle (Playwright est complètement fermé ici)

@@ -3,6 +3,10 @@ FROM python:3.11-slim
 
 WORKDIR /app
 
+# Logs écrits tout de suite (sinon Python les garde en mémoire et Docker les horodate par paquets,
+# ce qui rendait impossible de dater un blocage d'audit).
+ENV PYTHONUNBUFFERED=1
+
 # curl : nécessaire pour le HEALTHCHECK défini dans docker-compose.yml
 RUN apt-get update && apt-get install -y --no-install-recommends curl \
     && rm -rf /var/lib/apt/lists/*
