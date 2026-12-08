@@ -13,7 +13,7 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.environ.setdefault("BACKEND_API_KEY", "test-key")
 
-from services import agent_client, captures, config, ia_verdicts, job_guard, json_store, operations_log, update_history, url_guard
+from services import agent_client, captures, config, eval_sites, ia_verdicts, job_guard, json_store, operations_log, update_history, url_guard
 
 _ops_tmp = tempfile.TemporaryDirectory()
 _ops_patch = mock.patch.object(operations_log, "OPERATIONS_FILE", os.path.join(_ops_tmp.name, "operations.json"))
@@ -1113,6 +1113,7 @@ class SitesPageTests(TempFiles):
         self.labels = os.path.join(self.tmp.name, "labels")
         self.patch(ia_verdicts, "LABELS_DIR", self.labels)
         self.patch(ia_verdicts, "VERDICTS_FILE", os.path.join(self.tmp.name, "verdicts.json"))
+        self.patch(ia_verdicts, "ARCHIVE_FILE", os.path.join(self.tmp.name, "verdicts_archive.json"))
         self.write(self.parc, [self.SITE])
         self.write(self.test, [self.SITE])
         for capture in ("accueil", "contact", "mobile"):
@@ -1212,6 +1213,79 @@ class SitesPageTests(TempFiles):
         # Les copies du parc ne sont pas effacées par le verdict de test.
         self.assertEqual(len(os.listdir(os.path.join(self.labels, "broken"))), 1)
         self.assertEqual(len(os.listdir(os.path.join(self.labels, "healthy"))), 1)
+
+    def retake(self, capture="contact"):
+        """Le site est réaudité : la capture est refaite (heure de fichier changée)."""
+        path = captures.capture_path("https://a.fr", capture, "parc")
+        os.utime(path, (os.path.getatime(path), os.path.getmtime(path) + 60))
+
+    def test_un_nouvel_avis_apres_un_nouvel_audit_garde_les_anciennes_images(self):
+        self.post("broken")
+        self.retake()
+        with mock.patch.object(ia_verdicts, "now_utc", return_value="2030-01-02 10:00:00"):
+            self.post("healthy")
+        # L'ancienne capture jugée « cassé » reste : c'est une donnée d'entraînement.
+        self.assertEqual(len(os.listdir(os.path.join(self.labels, "broken"))), 1)
+        self.assertEqual(len(os.listdir(os.path.join(self.labels, "healthy"))), 1)
+        self.assertEqual(self.overview()["verdict"]["verdict"], "healthy")
+        # Retirer le nouvel avis ne touche pas à l'archive.
+        self.post(None)
+        self.assertEqual(len(os.listdir(os.path.join(self.labels, "broken"))), 1)
+        self.assertEqual([i["verdict"] for i in self.labels_list()["labels"]], ["broken"])
+
+    def labels_list(self):
+        r = self.client.get("/api/ia-labels", headers=self.h)
+        self.assertEqual(r.status_code, 200, r.text)
+        return r.json()
+
+    def test_liste_des_images_rangees(self):
+        self.assertEqual(self.labels_list(), {"labels": [], "counts": {"broken": 0, "healthy": 0}, "jeu_de_test": 0})
+        self.post("broken")
+        data = self.labels_list()
+        self.assertEqual(data["counts"], {"broken": 1, "healthy": 0})
+        item = data["labels"][0]
+        self.assertTrue(item["file"].startswith("broken/a.fr_contact_"))
+        self.assertEqual({k: item[k] for k in ("verdict", "capture", "url", "client", "scope", "score", "jeu_de_test")},
+                         {"verdict": "broken", "capture": "contact", "url": "https://a.fr", "client": "Mon Site",
+                          "scope": "parc", "score": 31, "jeu_de_test": False})
+        self.assertEqual(self.client.get("/api/ia-labels").status_code, 401)
+
+    def test_site_du_jeu_de_test_signale(self):
+        eval_file = os.path.join(self.tmp.name, "eval_sites.txt")
+        with open(eval_file, "w", encoding="utf-8") as f:
+            f.write("# commentaire\nMON SITE\n")
+        self.patch(eval_sites, "EVAL_SITES_FILE", eval_file)
+        self.post("healthy")
+        data = self.labels_list()
+        self.assertEqual((data["jeu_de_test"], data["labels"][0]["jeu_de_test"]), (1, True))
+
+    def test_image_servie_sans_sortir_du_dossier(self):
+        self.post("broken")
+        name = self.labels_list()["labels"][0]["file"]
+        r = self.client.get(f"/api/ia-labels/image/{name}", headers=self.h)
+        self.assertEqual((r.status_code, r.headers["content-type"], r.content), (200, "image/png", b"\x89PNG parc"))
+        with open(os.path.join(self.tmp.name, "secret.png"), "wb") as f:
+            f.write(b"secret")
+        for path in ("broken/..%2F..%2Fsecret.png", "autre/x.png", "broken/.x.png", "broken/inconnu.png", "broken/%2Fetc%2Fpasswd"):
+            self.assertIn(self.client.get(f"/api/ia-labels/image/{path}", headers=self.h).status_code, (404, 405), path)
+        self.assertIsNone(ia_verdicts.label_path("broken", "../../secret.png"))
+        self.assertEqual(self.client.get(f"/api/ia-labels/image/{name}").status_code, 401)
+
+    def test_zip_du_jeu_d_entrainement(self):
+        import io
+        import zipfile
+        self.assertEqual(self.client.get("/api/ia-labels.zip", headers=self.h).status_code, 404)  # rien de rangé
+        self.post("broken")
+        r = self.client.get("/api/ia-labels.zip", headers=self.h)
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertIn("attachment", r.headers["content-disposition"])
+        with zipfile.ZipFile(io.BytesIO(r.content)) as z:
+            names = z.namelist()
+            self.assertEqual(len(names), 2)
+            image = next(n for n in names if n.startswith("broken/a.fr_contact_"))
+            self.assertEqual(z.read(image), b"\x89PNG parc")
+            self.assertEqual(json.loads(z.read("labels.json"))[0]["file"], image)
+        self.assertEqual(self.client.get("/api/ia-labels.zip").status_code, 401)
 
 
 class SiteJobRunnerTests(TempFiles):
