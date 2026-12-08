@@ -4,10 +4,11 @@ import axios from "axios";
 import { useEffect, useState } from "react";
 import { Icon } from "@/components/layout/icons";
 import { PageHeading } from "@/components/layout/AppShell";
+import { FilterChips } from "@/components/ui/FilterChips";
 import { API_URL, errorDetail } from "@/lib/jobs";
 import { formatDateTime, plural } from "@/lib/format";
 import { BORDER, GREEN, INK, MUTED, ORANGE, RED } from "@/lib/ui";
-import { CAPTURE_LABEL, domainOf, type Capture } from "../sites/sitesData";
+import { CAPTURE_LABEL, domainOf, iaLabelUrl, type Capture } from "../sites/sitesData";
 
 type Verdict = "broken" | "healthy";
 
@@ -33,8 +34,6 @@ const FILTERS: { id: "tous" | Verdict; label: string }[] = [
 
 const VERDICT_LABEL: Record<Verdict, string> = { broken: "Cassé", healthy: "Fausse alerte" };
 const VERDICT_COLOR: Record<Verdict, string> = { broken: RED, healthy: GREEN };
-
-const imageUrl = (file: string) => `${API_URL}/ia-labels/image/${file.split("/").map(encodeURIComponent).join("/")}`;
 
 /**
  * Espace « Entraînement IA » : les captures rangées par les avis donnés dans la fiche d'un site
@@ -62,7 +61,6 @@ export function EntrainementView() {
 
   const labels = data?.labels ?? [];
   const visible = filter === "tous" ? labels : labels.filter((l) => l.verdict === filter);
-  const count = (id: "tous" | Verdict) => (id === "tous" ? labels.length : (data?.counts[id] ?? 0));
 
   return (
     <div className="px-8 py-7">
@@ -98,26 +96,7 @@ export function EntrainementView() {
         </p>
 
         <div className="flex flex-wrap items-center gap-2">
-          {FILTERS.map((f) => {
-            const active = f.id === filter;
-            return (
-              <button
-                key={f.id}
-                onClick={() => setFilter(f.id)}
-                className="px-3 py-1.5 rounded-full text-[13px] font-medium cursor-pointer transition-colors border"
-                style={
-                  active
-                    ? { background: INK, color: "#FFFFFF", borderColor: "transparent" }
-                    : { background: "#FFFFFF", color: count(f.id) ? INK : "#9AA0A6", borderColor: BORDER }
-                }
-              >
-                {f.label}
-                <span className="ml-1.5 tabular-nums" style={{ opacity: 0.6 }}>
-                  {count(f.id)}
-                </span>
-              </button>
-            );
-          })}
+          <FilterChips items={FILTERS} active={filter} counts={{ tous: labels.length, ...data?.counts }} onSelect={setFilter} />
         </div>
 
         {error && <p className="text-sm" style={{ color: RED }}>{error}</p>}
@@ -139,7 +118,7 @@ export function EntrainementView() {
                 <button onClick={() => setZoom(l)} className="block w-full cursor-zoom-in group" aria-label="Agrandir la capture">
                   <div className="aspect-[3/4] bg-neutral-100" style={{ borderBottom: `3px solid ${VERDICT_COLOR[l.verdict]}` }}>
                     {/* eslint-disable-next-line @next/next/no-img-element -- image servie par le backend via le proxy authentifié */}
-                    <img src={imageUrl(l.file)} alt="" className="w-full h-full object-cover object-top group-hover:opacity-90" loading="lazy" />
+                    <img src={iaLabelUrl(l.file)} alt="" className="w-full h-full object-cover object-top group-hover:opacity-90" loading="lazy" />
                   </div>
                 </button>
                 <div className="px-3 py-2.5 space-y-1">
@@ -193,7 +172,7 @@ export function EntrainementView() {
           aria-label="Capture agrandie"
         >
           {/* eslint-disable-next-line @next/next/no-img-element -- image servie par le backend via le proxy authentifié */}
-          <img src={imageUrl(zoom.file)} alt="" className="max-w-full max-h-full object-contain rounded-lg shadow-2xl" />
+          <img src={iaLabelUrl(zoom.file)} alt="" className="max-w-full max-h-full object-contain rounded-lg shadow-2xl" />
         </div>
       )}
     </div>

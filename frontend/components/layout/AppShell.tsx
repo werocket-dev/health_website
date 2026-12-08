@@ -12,6 +12,7 @@ import { Icon, type IconName } from "./icons";
 const NAV: { href: string; label: string; icon: IconName }[] = [
   { href: "/", label: "Tableau de bord", icon: "dashboard" },
   { href: "/sites", label: "Sites", icon: "globe" },
+  { href: "/actions", label: "Actions à mener", icon: "alertCircle" },
   { href: "/plugins", label: "Plugins", icon: "puzzle" },
   { href: "/entrainement", label: "Entraînement IA", icon: "images" },
 ];

@@ -166,6 +166,12 @@ def label_path(verdict: str, filename: str) -> Optional[str]:
     return path if os.path.isfile(path) else None
 
 
+def label_file(label: str) -> Optional[str]:
+    """Chemin d'une copie désignée par « broken/nom.png » (le format de `labels`), ou None."""
+    verdict, _, filename = label.partition("/")
+    return label_path(verdict, filename)
+
+
 def write_zip(target, items: list[dict]) -> None:
     """Zip du jeu d'entraînement : broken/ et healthy/, plus labels.json (une ligne par image, avec
     le site et l'indication « jeu de test » pour l'exclure de l'entraînement). Sans compression :
@@ -173,7 +179,7 @@ def write_zip(target, items: list[dict]) -> None:
     with zipfile.ZipFile(target, "w", compression=zipfile.ZIP_STORED) as archive:
         kept = []
         for item in items:
-            path = label_path(*item["file"].split("/", 1))
+            path = label_file(item["file"])
             if path:
                 archive.write(path, item["file"])
                 kept.append(item)

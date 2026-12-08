@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useEffect, useState, type ReactNode } from "react";
 import { API_URL, errorDetail, type Scope } from "@/lib/jobs";
 import { formatDateTime } from "@/lib/format";
-import { BORDER, DANGER_OUTLINE, GREEN, INK, MUTED, ORANGE, RED, iaClasseColor } from "@/lib/ui";
+import { BORDER, DANGER_OUTLINE, GREEN, INK, MUTED, ORANGE, RED, SECONDARY_OUTLINE, iaClasseColor } from "@/lib/ui";
 import { isWordPressOutdated } from "@/lib/wordpress";
 import {
   CAPTURES,
@@ -239,6 +239,11 @@ export function SiteDrawer({
                   <button onClick={() => setVerdict(null)} disabled={verdictSaving} className="text-xs underline cursor-pointer disabled:opacity-50" style={{ color: MUTED }}>
                     Annuler
                   </button>
+                  {site.verdict.verdict === "broken" && (
+                    <Link href="/actions" className="text-xs font-semibold underline" style={{ color: RED }}>
+                      Voir dans Actions à mener →
+                    </Link>
+                  )}
                 </div>
               ) : (
                 <div className="flex flex-wrap gap-2">
@@ -254,7 +259,7 @@ export function SiteDrawer({
                     onClick={() => setVerdict("healthy")}
                     disabled={verdictSaving}
                     className="px-3.5 py-2 rounded-lg text-sm font-semibold border cursor-pointer disabled:opacity-50"
-                    style={{ background: "#FFFFFF", borderColor: "rgba(23,25,28,0.15)", color: INK }}
+                    style={SECONDARY_OUTLINE}
                   >
                     Fausse alerte de l&apos;IA
                   </button>

@@ -11,18 +11,20 @@ class UrlRejected(ValueError):
     pass
 
 
+def with_scheme(url: str) -> str:
+    """« x.fr » → « https://x.fr » ; une adresse qui a déjà son schéma est gardée telle quelle."""
+    raw = (url or "").strip()
+    return raw if "://" in raw else "https://" + raw
+
+
 def host_of(url: str) -> str:
     """Hôte normalisé (minuscules, sans « www. ») : https://www.x.fr et x.fr sont le même site."""
-    raw = (url or "").strip()
-    if "://" not in raw:
-        raw = "https://" + raw
-    host = (urlparse(raw).hostname or "").lower()
+    host = (urlparse(with_scheme(url)).hostname or "").lower()
     return host[4:] if host.startswith("www.") else host
 
 
 def _check_public(url: str) -> None:
-    raw = (url or "").strip()
-    parsed = urlparse(raw if "://" in raw else "https://" + raw)
+    parsed = urlparse(with_scheme(url))
     if parsed.scheme not in ("http", "https"):
         raise UrlRejected("URL invalide : seuls http et https sont acceptés")
     if parsed.username or parsed.password:

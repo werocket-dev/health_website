@@ -3,6 +3,7 @@
 import { useCallback, useMemo, useState } from "react";
 import { Icon } from "@/components/layout/icons";
 import { PageHeading } from "@/components/layout/AppShell";
+import { FilterChips } from "@/components/ui/FilterChips";
 import { type Scope } from "@/lib/jobs";
 import { formatDateTime, plural } from "@/lib/format";
 import { useScopedFetch } from "@/lib/scopedFetch";
@@ -116,27 +117,7 @@ export function SitesView({ scope }: { scope: Scope }) {
         />
 
         <div className="flex flex-wrap items-center gap-2">
-          {FILTERS.map((f) => {
-            const active = f.id === filter;
-            const count = counts[f.id] ?? 0;
-            return (
-              <button
-                key={f.id}
-                onClick={() => setParams({ filtre: f.id === "tous" ? null : f.id })}
-                className="px-3 py-1.5 rounded-full text-[13px] font-medium cursor-pointer transition-colors border"
-                style={
-                  active
-                    ? { background: INK, color: "#FFFFFF", borderColor: "transparent" }
-                    : { background: "#FFFFFF", color: count ? INK : "#9AA0A6", borderColor: BORDER }
-                }
-              >
-                {f.label}
-                <span className="ml-1.5 tabular-nums" style={{ opacity: 0.6 }}>
-                  {count}
-                </span>
-              </button>
-            );
-          })}
+          <FilterChips items={FILTERS} active={filter} counts={counts} onSelect={(id) => setParams({ filtre: id === "tous" ? null : id })} />
           <input
             type="search"
             value={search}
