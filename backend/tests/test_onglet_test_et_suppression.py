@@ -963,12 +963,13 @@ class IaSanteTests(unittest.TestCase):
             self.site("sans"),
             self.site("erreur", 90, 90, 90, ia_status_mobile="ERREUR"),
             self.site("http", 10, http_status=503),
+            self.site("maintenance", 95, 90, 13, maintenance_bloquee=True),
         ])
         self.assertEqual(sante["ok"], 2)  # « ok » et « erreur » (capture en échec ignorée)
         self.assertEqual([s["url"] for s in sante["a_verifier"]], ["verif"])
         self.assertEqual([s["url"] for s in sante["a_corriger"]], ["corrige", "limite"])
         self.assertEqual((sante["a_corriger"][0]["pire_capture"], sante["a_corriger"][0]["pire_score"]), ("mobile", 12))
-        self.assertEqual((sante["sans_score"], sante["erreur_http"]), (1, 1))
+        self.assertEqual((sante["sans_score"], sante["erreur_http"]), (1, 2))
 
     def test_mises_a_jour_avec_version_et_etat_du_plugin(self):
         recap = self.main._compute_recap_from_results([
@@ -1012,6 +1013,63 @@ class IaSanteTests(unittest.TestCase):
         self.assertEqual(len(recap["ia_sante"]["a_corriger"]), 1)
         # Version inconnue (scraping) : pas dans la liste comparée à la dernière version publiée.
         self.assertEqual([s["version"] for s in recap["wp_versions"]], ["6.8.1"])
+
+
+class MaintenanceWordPressTests(unittest.TestCase):
+    """La page « Briefly unavailable » de WordPress dure environ une minute : l'audit recharge la
+    page au lieu de la photographier, et signale le site s'il y reste bloqué."""
+
+    MAINTENANCE = "<html><body>Briefly unavailable for scheduled maintenance. Check back in a minute.</body></html>"
+
+    class FakePage:
+        def __init__(self, contents):
+            self.contents = list(contents)
+            self.gotos = 0
+            self.waited_ms = 0
+
+        async def goto(self, url, wait_until=None, timeout=None):
+            self.gotos += 1
+            return mock.Mock(status=503 if "Briefly" in self.contents[0] else 200)
+
+        async def wait_for_timeout(self, ms):
+            self.waited_ms += ms
+
+        async def content(self):
+            return self.contents.pop(0) if len(self.contents) > 1 else self.contents[0]
+
+    def open_page(self, page, maintenance):
+        from audit_engine import _open_page
+        return asyncio.run(_open_page(page, "https://exemple.fr", 1000, 4000, maintenance))
+
+    def test_detection_anglais_et_francais(self):
+        from services.capture_settings import is_wp_maintenance
+        self.assertTrue(is_wp_maintenance(self.MAINTENANCE))
+        self.assertTrue(is_wp_maintenance("<p>Momentanément indisponible pour cause de maintenance programmée.</p>"))
+        self.assertFalse(is_wp_maintenance("<p>Site en maintenance le lundi</p>"))
+        self.assertFalse(is_wp_maintenance(None))
+
+    def test_recharge_jusqua_la_fin_de_la_maintenance(self):
+        page = self.FakePage([self.MAINTENANCE, self.MAINTENANCE, "<html>le site</html>"])
+        maintenance = {"bloquee": False}
+        response = self.open_page(page, maintenance)
+        self.assertEqual((page.gotos, response.status, maintenance["bloquee"]), (3, 200, False))
+
+    def test_bloque_apres_l_attente_et_pages_suivantes_sans_attente(self):
+        from services import capture_settings as cs
+        page = self.FakePage([self.MAINTENANCE])
+        maintenance = {"bloquee": False}
+        self.open_page(page, maintenance)
+        self.assertTrue(maintenance["bloquee"])
+        self.assertEqual(page.gotos, 1 + cs.MAINTENANCE_MAX_WAIT_MS // cs.MAINTENANCE_RETRY_MS)
+        suivante = self.FakePage([self.MAINTENANCE])
+        self.open_page(suivante, maintenance)
+        self.assertEqual(suivante.gotos, 1)
+
+    def test_site_normal_un_seul_chargement(self):
+        page = self.FakePage(["<html>le site</html>"])
+        maintenance = {"bloquee": False}
+        self.open_page(page, maintenance)
+        self.assertEqual((page.gotos, page.waited_ms, maintenance["bloquee"]), (1, 4000, False))
 
 
 class OperationsLogTests(TempFiles):

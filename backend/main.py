@@ -316,6 +316,10 @@ def _is_http_error(d: dict) -> bool:
     status = d.get("http_status")
     return isinstance(status, int) and status >= 400
 
+def _captures_invalides(d: dict) -> bool:
+    """Captures d'une page d'erreur ou de la maintenance WordPress : leur score IA n'a pas de sens."""
+    return _is_http_error(d) or bool(d.get("maintenance_bloquee"))
+
 # Dossier de l'agent WeRocket côté WordPress : jamais proposé (suppression, activation, désactivation).
 AGENT_PLUGIN_FOLDER = "werocket-agent"
 
@@ -375,11 +379,11 @@ def _ia_classe(scores: dict) -> Optional[str]:
     return "a_verifier" if pire > IA_SEUIL_A_VERIFIER else "a_corriger"
 
 def _compute_ia_sante(data: list[dict]) -> dict:
-    """Répartition du parc selon le pire score IA. Les sites en erreur HTTP sont comptés à part :
-    leur capture est une page d'erreur, le score n'a pas de sens."""
+    """Répartition du parc selon le pire score IA. Les sites en erreur HTTP ou bloqués en maintenance
+    sont comptés à part : leur capture est une page d'erreur, le score n'a pas de sens."""
     sante = {"a_corriger": [], "a_verifier": [], "ok": 0, "sans_score": 0, "erreur_http": 0}
     for d in data:
-        if _is_http_error(d):
+        if _captures_invalides(d):
             sante["erreur_http"] += 1
             continue
         scores = _ia_scores(d)
@@ -964,7 +968,7 @@ def list_sites(scope: str = "parc"):
 def _site_overview(d: dict, verdicts: dict, scope: str) -> dict:
     """Ce que la page Sites affiche d'un site : la ligne du tableau et sa fiche."""
     scores = _ia_scores(d)
-    classe = None if _is_http_error(d) else _ia_classe(scores)
+    classe = None if _captures_invalides(d) else _ia_classe(scores)
     shots = {}
     for capture, (_label, status_key, _score_key) in zip(captures.CAPTURES, _IA_CAPTURES):
         # Une capture sans statut n'a pas été faite à ce dernier audit : l'ancien fichier serait trompeur.
@@ -981,6 +985,7 @@ def _site_overview(d: dict, verdicts: dict, scope: str) -> dict:
         "client": d.get("client"),
         "url": d.get("url"),
         "http_status": d.get("http_status"),
+        "maintenance_bloquee": bool(d.get("maintenance_bloquee")),
         "ia": {
             "classe": classe,
             "scores": scores,

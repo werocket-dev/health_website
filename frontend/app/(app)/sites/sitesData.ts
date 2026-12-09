@@ -29,6 +29,8 @@ export type SiteOverview = {
   client: string;
   url: string;
   http_status: number | null;
+  /** Une page affichait encore la maintenance de WordPress après une minute d'attente de l'audit. */
+  maintenance_bloquee: boolean;
   ia: { classe: IaClasse; scores: Partial<Record<Capture, number>>; pire_capture: Capture | null; pire_score: number | null };
   /** Captures faites au dernier audit, avec leur score et leur classe (seuils appliqués par le backend). */
   captures: Partial<Record<Capture, { taken_at: string | null; score: number | null; classe: IaClasse }>>;
@@ -52,6 +54,9 @@ export type SiteOverview = {
 
 export const isHttpError = (s: SiteOverview) => typeof s.http_status === "number" && s.http_status >= 400;
 
+/** Captures sans valeur pour l'IA : page d'erreur ou maintenance WordPress. */
+const isCaptureInvalid = (s: SiteOverview) => isHttpError(s) || s.maintenance_bloquee;
+
 export type Filter =
   | "tous"
   | "a-traiter"
@@ -69,7 +74,7 @@ export const FILTERS: { id: Filter; label: string }[] = [
   { id: "a-traiter", label: "À traiter" },
   { id: "ia-a-corriger", label: "IA à corriger" },
   { id: "ia-a-verifier", label: "IA à vérifier" },
-  { id: "erreur-http", label: "Erreur HTTP" },
+  { id: "erreur-http", label: "Erreur HTTP / maintenance" },
   { id: "licence", label: "Licence à vérifier" },
   { id: "php-obsolete", label: "PHP obsolète" },
   { id: "wp-a-mettre-a-jour", label: "WordPress à mettre à jour" },
@@ -87,6 +92,7 @@ export function siteIssues(s: SiteOverview, latestWp: string | null): { label: s
   const issues: { label: string; level: 0 | 1 | 2 }[] = [];
   if (s.ia.classe === "a_corriger") issues.push({ label: "IA à corriger", level: 0 });
   if (isHttpError(s)) issues.push({ label: `Erreur HTTP ${s.http_status}`, level: 0 });
+  if (s.maintenance_bloquee) issues.push({ label: "Bloqué en maintenance", level: 0 });
   if (s.maj_critique) issues.push({ label: "MAJ critique", level: 0 });
   if (isWordPressOutdated(s.wp_version, latestWp)) issues.push({ label: "WordPress", level: 0 }); // « Urgent », comme au tableau de bord
   if (s.licence_a_verifier) issues.push({ label: "Licence", level: 1 });
@@ -106,7 +112,7 @@ export function matchesFilter(s: SiteOverview, filter: Filter, latestWp: string 
     case "ia-a-verifier":
       return s.ia.classe === "a_verifier";
     case "erreur-http":
-      return isHttpError(s);
+      return isCaptureInvalid(s);
     case "licence":
       return s.licence_a_verifier;
     case "php-obsolete":

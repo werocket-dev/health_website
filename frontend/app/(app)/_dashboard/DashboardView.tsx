@@ -457,7 +457,7 @@ function IaCard({ data }: { data: RecapData }) {
     { label: "OK", hint: "> 70 %", count: ia.ok, color: GREEN, href: "/sites" },
   ];
   const scored = rows.reduce((n, r) => n + r.count, 0);
-  const outside = [ia.sans_score && `${ia.sans_score} sans score`, ia.erreur_http && `${ia.erreur_http} en erreur HTTP`].filter(Boolean);
+  const outside = [ia.sans_score && `${ia.sans_score} sans score`, ia.erreur_http && `${ia.erreur_http} en erreur HTTP ou maintenance`].filter(Boolean);
 
   return (
     <Card className="p-5">

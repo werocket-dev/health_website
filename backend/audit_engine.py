@@ -22,8 +22,9 @@ from services.json_store import results_lock, write_json_atomic, merge_audit_res
 from services import capture_settings as cs
 
 # Délai maximal pour capturer un site (accueil + mobile + contact). Le pire cas normal, tous délais
-# Playwright atteints, est d'environ 3 min ; au-delà, Chromium est figé : on le relance.
-SITE_CAPTURE_TIMEOUT_S = 200
+# Playwright atteints, est d'environ 3 min, plus l'attente d'une maintenance WordPress ;
+# au-delà, Chromium est figé : on le relance.
+SITE_CAPTURE_TIMEOUT_S = 200 + cs.MAINTENANCE_MAX_WAIT_MS // 1000 + 15
 from services.agent_client import (
     connect_to_agent,
     update_plugin_via_agent,
@@ -130,9 +131,31 @@ def is_partial_audit(scope: str, sites_list, limit) -> bool:
     return scope != "test" and (sites_list is not None or bool(limit))
 
 
+async def _open_page(page, url: str, timeout_ms: int, wait_ms: int, maintenance: dict):
+    """Charge la page puis, tant qu'elle affiche la maintenance de WordPress, la recharge. Le site
+    entier est en maintenance : si l'attente a déjà échoué sur une page, les suivantes n'attendent
+    plus (`maintenance["bloquee"]`). Renvoie la réponse du dernier chargement."""
+    response = await page.goto(url, wait_until="load", timeout=timeout_ms)
+    await page.wait_for_timeout(wait_ms)
+    waited = 0
+    while cs.is_wp_maintenance(await page.content()):
+        if maintenance["bloquee"] or waited >= cs.MAINTENANCE_MAX_WAIT_MS:
+            maintenance["bloquee"] = True
+            break
+        await page.wait_for_timeout(cs.MAINTENANCE_RETRY_MS)
+        waited += cs.MAINTENANCE_RETRY_MS
+        response = await page.goto(url, wait_until="load", timeout=timeout_ms)
+        await page.wait_for_timeout(wait_ms)
+    if waited:
+        print(f"   🔧 Maintenance WordPress sur {url} : {'toujours là' if maintenance['bloquee'] else 'terminée'} après {waited // 1000}s")
+    return response
+
+
 async def _capture_site(browser, url: str, img_path: str, scope: str, stage: dict):
     """Captures accueil + mobile + contact d'un site. `stage["name"]` suit l'étape en cours : si le
-    délai global est dépassé, on sait où Chromium s'est figé."""
+    délai global est dépassé, on sait où Chromium s'est figé. Renvoie aussi `maintenance_bloquee` :
+    une page affichait encore la maintenance de WordPress après l'attente."""
+    maintenance = {"bloquee": False}
     stage["name"] = "ouverture du navigateur"
     context = await browser.new_context(
         viewport=cs.random_desktop_viewport(),
@@ -140,15 +163,12 @@ async def _capture_site(browser, url: str, img_path: str, scope: str, stage: dic
     )
     page = await context.new_page()
     stage["name"] = "chargement de l'accueil"
-    home_response = await page.goto(url, wait_until="load", timeout=cs.HOME_TIMEOUT_MS)
+    # ⚡ CRUCIAL : _open_page attend 4 secondes que le JavaScript se termine
+    # (Divi, Elementor et autres builders ont besoin de ce délai)
+    home_response = await _open_page(page, url, cs.HOME_TIMEOUT_MS, cs.WAIT_AFTER_LOAD_MS, maintenance)
     # Statut HTTP de l'accueil : un 403/500 est un site bloqué ou en erreur,
     # pas un verdict visuel à demander à l'IA.
     http_status = home_response.status if home_response else None
-
-    # ⚡ CRUCIAL : On attend 4 secondes pour que le JavaScript se termine
-    # (Divi, Elementor et autres builders ont besoin de ce délai)
-    stage["name"] = "attente après chargement"
-    await page.wait_for_timeout(cs.WAIT_AFTER_LOAD_MS)
 
     # Récupération du HTML COMPLET (avec JS exécuté)
     stage["name"] = "lecture du HTML"
@@ -168,8 +188,7 @@ async def _capture_site(browser, url: str, img_path: str, scope: str, stage: dic
             user_agent=cs.MOBILE_USER_AGENT
         )
         mobile_page = await mobile_context.new_page()
-        await mobile_page.goto(url, wait_until="load", timeout=cs.HOME_TIMEOUT_MS)
-        await mobile_page.wait_for_timeout(cs.WAIT_AFTER_LOAD_MS)
+        await _open_page(mobile_page, url, cs.HOME_TIMEOUT_MS, cs.WAIT_AFTER_LOAD_MS, maintenance)
         await mobile_page.screenshot(path=mobile_img_path)
         await mobile_page.close()
         await mobile_context.close()
@@ -183,9 +202,8 @@ async def _capture_site(browser, url: str, img_path: str, scope: str, stage: dic
     for slug in cs.CONTACT_SLUGS:
         try:
             contact_url = urljoin(url, slug)
-            response = await page.goto(contact_url, wait_until="load", timeout=cs.CONTACT_TIMEOUT_MS)
+            response = await _open_page(page, contact_url, cs.CONTACT_TIMEOUT_MS, cs.CONTACT_WAIT_AFTER_LOAD_MS, maintenance)
             if response and response.status == 200:
-                await page.wait_for_timeout(cs.CONTACT_WAIT_AFTER_LOAD_MS)
                 _contact_path = new_capture_path(url, "contact", scope)
                 await page.screenshot(path=_contact_path)
                 contact_img_path = _contact_path
@@ -196,7 +214,7 @@ async def _capture_site(browser, url: str, img_path: str, scope: str, stage: dic
     stage["name"] = "fermeture de la page"
     await page.close()
     await context.close()
-    return http_status, html_content, mobile_img_path, contact_img_path
+    return http_status, html_content, mobile_img_path, contact_img_path, maintenance["bloquee"]
 
 
 async def _relaunch_browser(p, browser):
@@ -308,7 +326,7 @@ async def run_audit(sites_list=None, progress_callback=None, limit=None, random_
             try:
                 stage = {"name": "démarrage"}
                 try:
-                    http_status, html_content, mobile_img_path, contact_img_path = await asyncio.wait_for(
+                    http_status, html_content, mobile_img_path, contact_img_path, maintenance_bloquee = await asyncio.wait_for(
                         _capture_site(browser, url, img_path, scope, stage), timeout=SITE_CAPTURE_TIMEOUT_S)
                 except asyncio.TimeoutError:
                     # Sans ce délai, un Chromium figé bloquait tout l'audit (nuit du 7 au 8/12, site 613/821).
@@ -386,6 +404,7 @@ async def run_audit(sites_list=None, progress_callback=None, limit=None, random_
                     "project_name": project_name,
                     "url": url,
                     "http_status": http_status,
+                    "maintenance_bloquee": maintenance_bloquee,
                     "img_path": img_path,
                     "mobile_img_path": mobile_img_path,
                     "contact_img_path": contact_img_path,
@@ -513,6 +532,7 @@ async def run_audit(sites_list=None, progress_callback=None, limit=None, random_
             "themes": themes_list,
             "plugins_installed": plugins_installed,
             "http_status": entry.get("http_status"),
+            "maintenance_bloquee": entry.get("maintenance_bloquee", False),
         })
 
         if not project_id:

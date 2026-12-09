@@ -173,6 +173,12 @@ export function SiteDrawer({
               L&apos;accueil répond {site.http_status} : la capture montre une page d&apos;erreur, son score IA n&apos;a pas de sens.
             </p>
           )}
+          {site.maintenance_bloquee && (
+            <p className="text-xs mb-3" style={{ color: RED }}>
+              Le site affichait encore « Briefly unavailable for scheduled maintenance » après une minute d&apos;attente :
+              une mise à jour WordPress a sans doute échoué. Le score IA de ces captures n&apos;a pas de sens.
+            </p>
+          )}
           {shots.length === 0 ? (
             <p className="text-sm" style={{ color: MUTED }}>
               Aucune capture disponible : elles sont faites par l&apos;audit complet.
