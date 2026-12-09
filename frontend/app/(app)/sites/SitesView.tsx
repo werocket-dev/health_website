@@ -35,6 +35,13 @@ function IaCell({ site }: { site: SiteOverview }) {
       </span>
     );
   }
+  if (site.maintenance_bloquee) {
+    return (
+      <span className="text-xs font-semibold" style={{ color: RED }}>
+        Maintenance
+      </span>
+    );
+  }
   const score = site.ia.pire_score;
   if (score == null) {
     return (

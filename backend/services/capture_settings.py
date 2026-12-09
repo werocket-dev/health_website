@@ -33,6 +33,22 @@ CONTACT_WAIT_AFTER_LOAD_MS = 2000
 
 CONTACT_SLUGS = ["/contact", "/contactez-nous"]
 
+# Page de maintenance de WordPress : affichée (en 503) le temps d'une mise à jour, environ une minute.
+# La visite bureau de l'audit peut lancer les mises à jour automatiques (wp-cron) : la capture
+# mobile, prise juste après, tombait dessus (capture à 13 %, alors que le site va bien).
+# On recharge la page jusqu'à ce qu'elle disparaisse ; au-delà, le site est bloqué en maintenance.
+MAINTENANCE_MARKERS = (
+    "briefly unavailable for scheduled maintenance",
+    "momentanément indisponible pour cause de maintenance programmée",
+)
+MAINTENANCE_MAX_WAIT_MS = 75000
+MAINTENANCE_RETRY_MS = 15000
+
+
+def is_wp_maintenance(html: str) -> bool:
+    text = (html or "").lower()
+    return any(marker in text for marker in MAINTENANCE_MARKERS)
+
 
 def random_desktop_viewport(rng=random) -> dict:
     return {
